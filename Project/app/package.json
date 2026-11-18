@@ -1,0 +1,30 @@
+{
+  "name": "osint-conflict-tracker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "prebuild": "node scripts/ensure-model.mjs",
+    "build": "vite build",
+    "preview": "vite preview",
+    "fetch-model": "node scripts/ensure-model.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "@supabase/supabase-js": "^2.119.0",
+    "leaflet": "^1.9.4",
+    "leaflet.heat": "0.2.0",
+    "leaflet.markercluster": "^1.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-leaflet": "^5.0.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.0",
+    "vite": "^8.3.8"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

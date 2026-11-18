@@ -1,0 +1,5 @@
+psycopg2-binary==2.9.13
+# Phase 3 embeddings (etl/embed_reports.py)
+onnxruntime==1.32.0
+tokenizers==0.23.3
+numpy==2.5.5

@@ -1,0 +1,12 @@
+# Python
+etl/.venv/
+__pycache__/
+*.pyc
+# Secrets and local settings (app/.gitignore also covers app/.env)
+.env
+.env.*
+!.env.example
+# Build output and model files (fetched by the build)
+app/node_modules/
+app/dist/
+app/public/models/

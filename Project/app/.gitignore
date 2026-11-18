@@ -1,0 +1,6 @@
+node_modules
+dist
+.env
+.env.local
+# all-MiniLM-L6-v2 files (23 MB): fetched and checksum-verified by scripts/ensure-model.mjs (runs before every build)
+public/models/
