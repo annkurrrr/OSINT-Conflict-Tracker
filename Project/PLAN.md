@@ -213,6 +213,40 @@ Tasks:
 - Deploy the front end to Vercel or Netlify.
 - README with setup steps, the ER-to-SQL mapping and the API (RPC) list.
 
+### Phase 7: Worldwide data
+
+> **Status (3 Dec 2026): done.** The tracker now covers every country with conflict events in
+> UCDP GED 26.1, 2022–2025 (87,100 incidents in 85 countries), instead of Ukraine only.
+> - **Database (`011_world.sql`):**
+>   - `countries` (ISO code, continent) split out of `regions` (`regions.country_id`), and
+>     `conflicts` (UCDP conflict name and type of violence) with `incidents.conflict_id`.
+>     Both keep every table in BCNF (docs/NORMALIZATION.md, section 7).
+>   - Event type "Explosive attack" (IEDs, car and suicide bombs, landmines).
+>   - Headline vectors stored as `halfvec(384)`, half the size, so ~80,000 headlines fit the free
+>     database.
+>   - Materialized views `region_shapes` and `country_shapes`: simplified shapes computed once
+>     per load instead of on every map request.
+>   - A country filter (`p_country_id`) on the map, time slider, choropleth, export, semantic
+>     search and admin record list; country and conflict in the results.
+> - **ETL:** `etl/fetch_boundaries.py` downloads geoBoundaries ADM1 for the 85 countries;
+>   `etl/load_ucdp.py` loads all of them, places each event with a spatial join restricted to the
+>   UCDP country (Israel's events in Gaza and the West Bank go to Palestine), keeps vectors
+>   already computed, and refreshes the shapes; `etl/embed_reports.py` uploads vectors as binary
+>   `halfvec`.
+> - **Performance (`012_world_perf.sql`):** with 3× the data, some first calls passed the public
+>   API's 3 s limit. Fixed with custom query plans, a compact map payload, covering indexes,
+>   exact ranking for narrow semantic-search filters and counts that skip the vectors; outputs
+>   checked identical before and after. The app also retries once on a timeout
+>   (docs/PERFORMANCE.md, section 7).
+> - **Data checks:** each event's country agrees with UCDP's for all 87,100 events, and the
+>   region with UCDP's own first-level label after allowing for spelling (README, "How it was
+>   tested"). The checks found three wrong geoBoundaries files (Ethiopia, Myanmar, Tanzania),
+>   now pinned to the v6.0.0 release.
+> - **App:** world map; country filter grouped by continent, region filter per country;
+>   choropleth by country in the world view and by region inside a country; world cities for
+>   radius search; country filter in semantic search and the admin record list; conflict in the
+>   incident detail.
+
 ---
 
 ## 4. Suggested repo layout
@@ -244,5 +278,6 @@ dbms/
 | 4, done | FR3, FR10, FR12 | UC10 | W1 (full), W5 |
 | 5, done | FR13, FR14 | UC02, UC03, UC04 | W6, W7, W8 |
 | 6 | performance and documentation | none | none |
+| 7, done | FR1–FR5, FR8, FR10, FR12, FR13 extended to all countries | UC01, UC05–UC08, UC10 | W1–W7 |
 
 After Phase 5, all 14 FRs and all 10 use cases are covered.

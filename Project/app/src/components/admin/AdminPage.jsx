@@ -15,7 +15,7 @@ const SECTIONS = [
   ['metrics', 'Query metrics', 'W8 · FR14 · UC04'],
 ]
 
-export default function AdminPage({ visible, onDataChanged }) {
+export default function AdminPage({ visible, onDataChanged, countries }) {
   const session = useSession()
   const toast = useToast()
   const [section, setSection] = useState('etl')
@@ -71,7 +71,7 @@ export default function AdminPage({ visible, onDataChanged }) {
         </nav>
         <div className="admin-main">
           {opened.etl && <EtlPanel hidden={section !== 'etl'} />}
-          {opened.records && <RecordsPanel hidden={section !== 'records'} onDataChanged={onDataChanged} />}
+          {opened.records && <RecordsPanel hidden={section !== 'records'} onDataChanged={onDataChanged} countries={countries} />}
           {opened.metrics && <MetricsPanel hidden={section !== 'metrics'} />}
         </div>
       </div>

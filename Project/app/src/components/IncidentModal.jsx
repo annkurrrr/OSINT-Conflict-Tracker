@@ -7,6 +7,13 @@ import BaseTiles from './BaseTiles'
 import { getIncidentDetail } from '../lib/api'
 import { TIER_LABELS, PRECISION_LABELS, typeColor, formatDate, formatNumber, formatCoord } from '../lib/format'
 
+// UCDP type_of_violence of the incident's conflict (conflicts.violence_type).
+const VIOLENCE_TYPES = {
+  1: 'State-based conflict (a government is one side)',
+  2: 'Non-state conflict (armed groups fighting each other)',
+  3: 'One-sided violence (an armed group or government against civilians)',
+}
+
 function miniIcon(type) {
   return L.divIcon({
     className: 'incident-marker',
@@ -114,6 +121,16 @@ export default function IncidentModal({ incidentId, onClose }) {
                 <p className="coords muted">UCDP event ID: {d.external_id}</p>
               )}
 
+              {d.conflict && (
+                <>
+                  <h3>Conflict</h3>
+                  <p className="description">
+                    {d.conflict.name}
+                    <span className="muted"> · {VIOLENCE_TYPES[d.conflict.violence_type] ?? 'UCDP conflict'}</span>
+                  </p>
+                </>
+              )}
+
               <h3>Description</h3>
               <p className="description">{d.description || <span className="muted">No description.</span>}</p>
             </section>
@@ -128,7 +145,7 @@ export default function IncidentModal({ incidentId, onClose }) {
                     <Tile value={d.casualty_totals.killed} label="Killed" />
                     <Tile value={d.casualty_totals.injured} label="Injured" />
                     <Tile value={d.casualty_totals.civilian_count} label="Civilians killed" />
-                    <Tile value={d.casualty_totals.military_count} label="Military killed" />
+                    <Tile value={d.casualty_totals.military_count} label="Combatants killed" />
                   </div>
                   <p className="muted small">
                     {d.casualties.length === 1
@@ -218,7 +235,7 @@ export default function IncidentModal({ incidentId, onClose }) {
 const articleSearchUrl = (r) =>
   `https://www.google.com/search?q=${encodeURIComponent(`${r.source_name} ${r.title}`)}`
 
-// Deaths that the source did not split into civilian or military.
+// Deaths that the source did not split into civilian or combatant.
 const unknownStatus = (t) => Math.max(0, t.killed - t.civilian_count - t.military_count)
 
 // A NULL value means the source did not report it, which is not the same as 0.

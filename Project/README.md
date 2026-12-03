@@ -1,49 +1,70 @@
 # Geospatial OSINT Conflict Tracker
 
-A React + Supabase (PostgreSQL + PostGIS + pgvector) app that maps **real conflict events in
-Ukraine**. It has a clustered incident map, a heatmap and a choropleth of the oblasts (regions
-shaded by incident count), a monthly time slider, filters for date, type and region, and an
-incident detail view. In **Analyst** mode it adds a weapon filter, a **radius search** (Phase 1,
+A React + Supabase (PostgreSQL + PostGIS + pgvector) app that maps **real conflict events
+worldwide** (85 countries, 2022–2025). It has a clustered incident map, a heatmap and a
+choropleth (countries in the world view, their regions once a country is chosen), a monthly
+time slider, filters for date, type, country and region, and an incident detail view with the
+UCDP conflict. In **Analyst** mode it adds a weapon filter, a **radius search** (Phase 1,
 PostGIS), a **semantic search** over the news reports (Phase 3, pgvector) and **GeoJSON export**
 of the filtered results (Phase 4). In **Admin** mode, a signed-in admin gets a console (Phase 5)
 with the ETL job history and embedding model, archive / restore / delete of records, and query
-performance metrics. See `PLAN.md` for all phases.
+performance metrics. Phase 7 extended the data from Ukraine to the whole world. See `PLAN.md`
+for all phases.
 
 ## Data (real, open, credited in the app)
 
 | Source | What we use | Licence |
 |---|---|---|
-| [UCDP Georeferenced Event Dataset (GED) 26.1](https://ucdp.uu.se/downloads/), Uppsala University | Conflict events in Ukraine, 24 Feb 2022 – 31 Dec 2025: date, coordinates, deaths (civilian / military / unknown), source articles | CC BY 4.0 |
-| [geoBoundaries](https://www.geoboundaries.org/) UKR ADM1 (from OpenStreetMap) | The 27 oblast boundary polygons | ODbL 1.0 |
+| [UCDP Georeferenced Event Dataset (GED) 26.1](https://ucdp.uu.se/downloads/), Uppsala University | Conflict events worldwide, 1 Jan 2022 – 31 Dec 2025: date, coordinates, deaths (civilian / combatant / unknown), UCDP conflict, source articles | CC BY 4.0 |
+| [geoBoundaries](https://www.geoboundaries.org/) gbOpen ADM1 | First-level region polygons (states, provinces, oblasts) of the 85 countries with events | Per country, all open (mostly ODbL 1.0, CC BY or public domain); recorded by `etl/fetch_boundaries.py` |
 | [all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2) (sentence-transformers, ONNX export by Xenova) | Language model that turns headlines and search text into 384-number vectors | Apache-2.0 |
 
 What was loaded (`etl/load_ucdp.py`, recorded in the `etl_jobs` table):
-- **40,434** Ukraine events read and **29,102** kept. The rest were dropped:
-  - **3,621** fall outside the war window, 2014–Feb 2022.
-  - **7,453** have imprecise locations, such as oblast- or country-level summaries, which would
+- **417,968** events in the UCDP file (all countries, 1989–2025); **87,100** kept. The rest were dropped:
+  - **313,697** fall outside the window 2022–2025.
+  - **15,979** have imprecise locations, such as region- or country-level summaries, which would
     put a misleading pin on the map.
-  - **258** have imprecise dates.
-- **2,318** locations. Each one was placed in an oblast by a **spatial join** (`ST_Covers` against
-  the polygons). That result agrees with UCDP's own oblast label for **99.98%** of events. The 5
-  disagreements are points on oblast borders.
-- **29,102** casualty records and **325** weapon links.
-- **22,453** source articles (21,516 distinct headlines) with **36,617** article–incident links:
-  UCDP often cites one article for several events, so each article is stored once and linked
-  to every incident it describes (`010_articles_bcnf.sql`).
+  - **1,192** have imprecise dates.
+- **85 countries** and their **1,657 regions** (geoBoundaries ADM1). The largest: Ukraine 29,133
+  incidents, Mexico 10,260, Palestine 7,431, Brazil 5,656, DR Congo 3,587, Syria 3,041.
+- **18,047** locations. Each one was placed in a region by a **spatial join** (`ST_Covers`
+  against the polygons), restricted to the country UCDP filed the event under (UCDP's Israel
+  events in Gaza and the West Bank go to Palestine). None was left outside a region.
+- **507** UCDP conflicts (for example "Russia - Ukraine", "Sudan: Government", "Mexico: Sinaloa
+  Cartel - CJNG"), each incident linked to its conflict.
+- **87,100** casualty records and **346** weapon links.
+- **86,211** source articles (80,486 distinct headlines) with **122,329** article–incident
+  links: UCDP often cites one article for several events, so each article is stored once and
+  linked to every incident it describes (`010_articles_bcnf.sql`).
 
 Honesty notes:
 - **Event types are inferred.** UCDP has no attack-type field, so the type (Missile strike, Drone
-  strike, Airstrike, Shelling) is inferred from the source headlines: each headline votes, and the
-  most votes win. Without a keyword, the type is UCDP's own category: Battle, or Violence against
-  civilians. Every incident description says this.
+  strike, Explosive attack, Airstrike, Shelling) is inferred from the source headlines: each
+  headline votes, and the most votes win. Without a keyword, the type is UCDP's own category:
+  Battle (any armed clash, including gang and cartel fighting), or Violence against civilians.
+  Every incident description says this. "Explosive attack" (IEDs, car and suicide bombs,
+  landmines) is checked before Airstrike, so a car bomb is not counted as an air raid; a bare
+  "bombing" still counts as Airstrike. "Rocket attack" counts as a missile strike only in the
+  Russia–Ukraine war, where it translates *raketnyi udar*; elsewhere (Gaza, Lebanon, Iraq) it is
+  unguided rocket fire and counts as Shelling.
 - **No injuries.** UCDP reports deaths only, so injuries show as **n/r** (not reported), not 0.
 - **Weapons come from headlines.** They are linked only when a headline names them, with quantity
-  n/r. The weapon specs (category, origin, range) are approximate public figures.
+  n/r. The weapon specs (category, origin, range) are approximate public figures. The list is
+  mostly the weapons of the Russia–Ukraine war, plus the Bayraktar TB2.
 - **No URLs on reports.** Reports are the news items UCDP cites. UCDP gives no URLs, so each
   report has a "Find article" link that searches the web for its outlet and headline.
 - **Semantic search covers headlines.** UCDP gives a headline per report, not the article text,
-  so the vectors are built from headlines. `incidents.embedding` stays empty: incident
-  descriptions are generated from the structured fields, so they carry no extra meaning to search.
+  so the vectors are built from headlines. Incident descriptions are generated from the
+  structured fields, so they carry no extra meaning to search.
+- **Regions are first-level only.** geoBoundaries ADM1 years differ by country (2005–2024), and
+  disputed areas (Kashmir, Crimea) appear in both claimants' files; the loader skips Russia's
+  Crimea and Sevastopol because UCDP files events there under Ukraine.
+- **Three boundary files come from an older release.** The current geoBoundaries files of
+  Ethiopia, Myanmar and Tanzania are wrong (regions missing or mislabelled: in Myanmar, Chin
+  State was inside "Sagaing"), so `etl/fetch_boundaries.py` pins them to release v6.0.0 (2023)
+  and says why. Region levels also differ by country: the Philippines and Uganda are split into
+  regions, not provinces or districts, and some new units (Burkina Faso's 2025 regions, Mali's
+  Ménaka) are not in the files yet.
 
 ## What's in the repo
 
@@ -58,9 +79,13 @@ Honesty notes:
 | `supabase/migrations/010_articles_bcnf.sql` | Splits `osint_reports` into `headlines`, `articles`, `article_incidents` (BCNF), moves the data, rewrites the functions that read reports (Phase 6) |
 | `supabase/migrations/009_report_counts.sql` | Report counts on the W3 header leave out reports of archived incidents (Phase 6) |
 | `supabase/migrations/008_tuning.sql` | Sets the HNSW search width of `semantic_search` to 400, chosen by measurement (Phase 6) |
+| `supabase/migrations/012_world_perf.sql` | Phase 7 performance: compact map payload, custom plans, covering indexes, exact ranking for narrow semantic filters, cheaper counts (`docs/PERFORMANCE.md` §7) |
+| `supabase/migrations/011_world.sql` | Worldwide data (Phase 7): `countries` and `conflicts` tables, `regions.country_id`, the "Explosive attack" type, `halfvec` headline vectors, the `region_shapes` / `country_shapes` materialized views, and a country filter on every map, search, export and admin function |
 | `docs/PERFORMANCE.md` | Measured query times, index vs no index, the 1M-point scale test, HNSW recall and tuning (objective 3) |
 | `docs/NORMALIZATION.md` | 1NF → BCNF for every table, with the dependencies tested on the data |
 | `supabase/migrations/007_admin.sql` | Admin console (Phase 5): admin role check, `admin_*` functions, `admin_log`, metric snapshots (pg_cron), archived rows hidden from the public API |
+| `etl/fetch_boundaries.py` | Downloads the geoBoundaries ADM1 polygons of every country with events (plus licence metadata) |
+| `etl/countries.py` | UCDP country codes → ISO codes and display names |
 | `etl/load_ucdp.py` | Python ETL (psycopg2): loads UCDP + boundaries in one transaction |
 | `etl/embed_reports.py` | Python ETL step: embeds every report headline (all-MiniLM-L6-v2) and rebuilds the HNSW index |
 | `app/scripts/ensure-model.mjs` | Downloads the model files (23 MB) into `app/public/models/`, pinned and checksum-verified; runs before every build |
@@ -82,6 +107,8 @@ In the Supabase dashboard, open **SQL Editor**. Run these files **in order**:
 8. `008_tuning.sql`
 9. `009_report_counts.sql`
 10. `010_articles_bcnf.sql` (converts the old reports table; run the files in order from 001 if you re-run them)
+11. `011_world.sql` (countries, conflicts, map shapes; converts the vectors to `halfvec`)
+12. `012_world_perf.sql` (faster map, search and admin functions for the worldwide data; see `docs/PERFORMANCE.md` §7)
 
 All of them are safe to re-run.
 
@@ -90,16 +117,19 @@ All of them are safe to re-run.
 # one-time: Python environment for the ETL
 python3 -m venv etl/.venv && etl/.venv/bin/pip install -r etl/requirements.txt
 
-# downloads (about 40 MB + 1 MB)
+# downloads: the UCDP file (about 40 MB) and the region polygons of 85 countries (about 63 MB)
 curl -LO https://ucdp.uu.se/downloads/ged/ged261-csv.zip
-curl -L -o UKR-ADM1.geojson https://github.com/wmgeolab/geoBoundaries/raw/9469f09/releaseData/gbOpen/UKR/ADM1/geoBoundaries-UKR-ADM1_simplified.geojson
+etl/.venv/bin/python etl/fetch_boundaries.py --out data/boundaries     # data/ is git-ignored
 
 # Supabase -> Connect -> Direct connection. Keep the password out of files.
 export DATABASE_URL='postgresql://postgres:<password>@db.<ref>.supabase.co:5432/postgres'
-etl/.venv/bin/python etl/load_ucdp.py --ged ged261-csv.zip --boundaries UKR-ADM1.geojson --dry-run   # check first
-etl/.venv/bin/python etl/load_ucdp.py --ged ged261-csv.zip --boundaries UKR-ADM1.geojson
+etl/.venv/bin/python etl/load_ucdp.py --ged ged261-csv.zip --boundaries-dir data/boundaries --dry-run   # check first
+etl/.venv/bin/python etl/load_ucdp.py --ged ged261-csv.zip --boundaries-dir data/boundaries
 ```
-The load takes about 2 minutes. It runs as one transaction, so if it fails nothing changes.
+The load uploads about 60 MB (mostly polygons), so its time depends on your connection: 18–35
+minutes at 250 KB/s. It runs as one transaction, so if it fails nothing changes. Vectors already
+stored for a headline are kept, so the next step only embeds new headlines. `--countries UKR,MEX`
+loads only those countries (ISO codes, see `etl/countries.py`).
 
 Then the vectors for semantic search (Phase 3):
 ```bash
@@ -107,9 +137,9 @@ Then the vectors for semantic search (Phase 3):
 etl/.venv/bin/python etl/embed_reports.py --model-dir app/public/models/Xenova/all-MiniLM-L6-v2 --dry-run
 etl/.venv/bin/python etl/embed_reports.py --model-dir app/public/models/Xenova/all-MiniLM-L6-v2
 ```
-This embeds the 21,516 headlines in about 70 s, writes them to the `headlines` table, and rebuilds
-the HNSW index (about 15 s), in one transaction. Run it again after loading new articles: by
-default it only embeds headlines that have no vector yet.
+This embeds the headlines that have no vector yet (about 440 a second on a laptop CPU), sends
+them as 16-bit `halfvec` values in a binary COPY, and rebuilds the HNSW index, in one
+transaction. `--all` re-embeds every headline.
 
 ### 3. App
 ```bash
@@ -122,8 +152,10 @@ npm run dev              # http://localhost:5173
 ### Deploying the front end (Vercel)
 1. Put the project in a Git repository (GitHub, GitLab or Bitbucket) and import it in Vercel.
    Alternatively, run `npx vercel` inside `app/`.
-2. In **Project Settings → General**, set **Root Directory** to `app`. `app/vercel.json` already
-   sets the framework (Vite), `npm ci`, `npm run build` and the `dist` output folder.
+2. In **Project Settings → General**, set **Root Directory** to `app` (`Project/app` when the
+   repository keeps this folder as `Project/`). `app/vercel.json` already sets the framework
+   (Vite), `npm ci --ignore-scripts`, `npm run build` and the `dist` output folder, and
+   `package.json` pins Node 24.x.
 3. In **Project Settings → Environment Variables**, add `VITE_SUPABASE_URL` and
    `VITE_SUPABASE_ANON_KEY`, with the same values as `app/.env`. Use the public anon or
    publishable key, **never** the `service_role` key. Then redeploy: Vite builds these values
@@ -154,66 +186,80 @@ valid until it expires (1 hour by default).
 
 ## Demo script (about 16 minutes)
 
-1. **Map (W1).** It opens on the most recent 12 months: 5,586 real incidents in 2025, in
-   clusters. The dashed lines are oblast boundaries stored in PostGIS. Zoom in and the clusters
-   split up.
-2. **Filters (FR3, FR4).** Set *Incident type = Drone strike* and *Region = Kharkiv Oblast*, then
-   press **Apply filters**. The map flies to the oblast, and the count matches the database. Then
-   press **Reset**.
+1. **Map (W1).** It opens on the world and the most recent 12 months: 21,354 real incidents in
+   2025, in clusters (Ukraine, Gaza, Mexico, the Sahel, Sudan, Myanmar, …). Zoom in and the
+   clusters split up. The marker colours are the incident types in the legend.
+2. **Filters (FR3, FR4).**
+   - The **Country** list is grouped by continent and shows each country's incident count. The
+     **Region** list is empty until a country is chosen, then lists that country's regions.
+   - Set *Country = Ukraine*, *Region = Kharkiv Oblast*, *Incident type = Drone strike* and press
+     **Apply filters**: the map flies to the oblast, 72 incidents in 2025.
+   - Set *Country = Sudan*, *Region = All regions*, *Incident type = Airstrike*: 111 in 2025, most
+     of them in Darfur. Then press **Reset**.
 3. **Time slider and heatmap (Phase 4, FR3, FR10).**
-   - Under the map, each bar is one month (Feb 2022 – Dec 2025). The dark bars are the selected
-     months. Click the **Aug 2024** bar: the map shows that month only (526 incidents). Drag the
-     handles to widen it; the date fields follow.
-   - Click a single month (for example *Feb 2022*), then press **▶**. The month steps forward
-     about once a second, waiting for each month's data. You can watch the front line move. Press
-     **❚❚** to stop.
+   - Under the map, each bar is one month (Jan 2022 – Dec 2025). The dark bars are the selected
+     months. Click the **Aug 2024** bar: the map shows that month only (1,855 incidents worldwide).
+     Drag the handles to widen it; the date fields follow.
+   - Choose a country (for example *Ukraine*), click a single month (*Feb 2022*), then press
+     **▶**. The month steps forward about once a second, waiting for each month's data: you can
+     watch the front line move. Press **❚❚** to stop.
    - Switch **Map layer → Heatmap**: the same incidents drawn as density (blue = few, red =
      many). The slider and filters change it too. Then press **Reset**.
-4. **Regions layer (spatial).** Switch **Map layer → Regions**. This is a choropleth built by a
-   spatial query, with Donetsk the darkest. Hover an oblast to see its incidents and deaths. Click
-   it to filter the map to that oblast.
-5. **Incident detail (W4, FR6, FR7, FR11).** Click a marker. The detail view joins all five
-   entities: location (PostGIS point, precision, UCDP id), incident and tier, casualties (deaths
-   by civilian or military, injuries n/r), weapons named in the sources, and the source reports.
+4. **Regions layer (spatial).** Switch **Map layer → Regions**.
+   - In the world view this is a choropleth of **countries**: Ukraine is the darkest (5,586 in
+     2025), then Palestine, Mexico and Pakistan. Hover a country for its incidents and deaths.
+   - Click a country: the map zooms to it and shows its **regions** (first-level, geoBoundaries).
+     Click Sudan: North Darfur is the darkest. Click a region to filter the map to it.
+   - The shapes are simplified once per load into two materialized views (`region_shapes`,
+     `country_shapes`); the counts are computed live, so they follow the filters.
+5. **Incident detail (W4, FR6, FR7, FR11).** Click a marker. The detail view joins all the
+   entities: location (PostGIS point, precision, UCDP id), the UCDP **conflict** and its type of
+   violence, the incident and its tier, casualties (deaths by civilian or combatant, injuries
+   n/r), weapons named in the sources, and the source reports.
 6. **Analyst mode (Phase 1, FR4, FR5).** Set **Interface → Analyst**.
    - A **Weapon** filter appears on the map. Pick *Shahed-136 / Geran-2* and Apply: only incidents
      whose headlines name that weapon remain (11 in 2025).
-   - Open the **Search** tab. Pick *Donetsk* as the centre (or click anywhere on the map), drag the
-     radius to **50 km**, set the dates to the whole war and *Incident type = Drone strike*, then
-     press **Search**: 66 incidents, nearest first, with the circle on the map. Click a result to
-     open its detail view.
+   - Open the **Search** tab. Pick *Gaza City* as the centre (the list has cities in 21
+     countries, or click anywhere on the map), set the radius to **10 km** and the dates to
+     2024, then press **Search**: 1,657 incidents, nearest first, with the circle on the map.
+     Click a result to open its detail view.
+   - Try *Donetsk*, **50 km**, the whole war and *Incident type = Drone strike*: 66 incidents.
    - The answer comes from `radius_search`, which uses `ST_DWithin` on the GiST-indexed geography
-     column (about 13 ms inside the database).
+     column (14–24 ms inside the database).
 7. **GeoJSON export (Phase 4, W5, FR12, UC10).**
    - On the **Map** tab (Analyst), press **Export GeoJSON**. The dialog lists the active filters
-     and the feature count (5,586 for 2025), lets you choose the properties (incident fields,
-     casualty totals, weapons, linked reports), and previews the first feature.
+     (including the country) and the feature count (21,354 for 2025), lets you choose the
+     properties (incident fields with conflict and country, casualty totals, weapons, linked
+     reports), and previews the first feature.
    - Press **Download .geojson**. The file opens in [geojson.io](https://geojson.io) or QGIS.
    - In **Search → Radius search**, run a search and press **Export GeoJSON** under it: the file
      holds every incident in the circle, each with `distance_km`.
    - How it works: `export_geojson` builds the features in PostGIS (`ST_AsGeoJSON` on the stored
-     point, `json_agg`). It returns pages of 2,000 features, because a public query may run for
-     at most 3 s. The first page lists where the others start, so the app fetches four at a time.
-     All 29,102 incidents (about 18 MB) download in about 8 s.
+     point, `json_agg`). It returns pages of 2,000 features (about 0.36 s each in the database),
+     because a public query may run for at most 3 s. The first page lists where the others
+     start, so the app fetches four at a time.
 8. **Semantic search (Phase 3, FR8, FR9).** Still in Analyst mode, open **Search → Semantic search**.
-   - Click the example *attack on power stations and energy infrastructure*. The top results are
-     about attacks on power plants and the energy sector, but they use different words ("electric
-     and thermal power facilities", "energy workers"). This is search by **meaning**, not keywords.
+   - Click the example *airstrike on a refugee camp*. The top results come from Sudan, Ethiopia
+     and Mali and use other words ("shelter for displaced people", "camp for displaced"). This
+     is search by **meaning**, not keywords.
    - Each card shows the similarity (1 = same meaning), the outlet and date, and the incidents the
-     article describes. **View incident** opens the detail view.
-   - Try filters: *Source = Ukrinform*, or a date range.
-   - How it works: the browser turns the text into 384 numbers with all-MiniLM-L6-v2 (about 15 ms,
-     on the user's machine). The database then ranks the 21,516 headline vectors by cosine distance
-     (`<=>`) with an HNSW index and returns the matching articles, in about 9 ms.
+     article describes, with their country. **View incident** opens the detail view.
+   - Try the filters: *Incident country = Sudan*, *Incident type = Explosive attack* (for *car
+     bomb explodes near a market*), *Source = Ukrinform*, or a date range.
+   - How it works: the browser turns the text into 384 numbers with all-MiniLM-L6-v2 (on the
+     user's machine). The database ranks the 80,486 headline vectors by cosine distance (`<=>`)
+     with an HNSW index, in about 12 ms. When the filters leave at most 3,000 articles (one
+     country, a rare type), it ranks those exactly instead, in about 45 ms.
 9. **SQL Editor: the spatial queries.** All of these are tested on this data:
 
 ```sql
--- (a) Spatial join: incidents per oblast, computed live from the polygons (ST_Covers)
-select r.name as oblast, count(*) as incidents
+-- (a) Spatial join: incidents per region, computed live from the polygons (ST_Covers)
+select r.name as region, c.name as country, count(*) as incidents
 from incidents i
 join locations l on l.location_id = i.location_id
 join regions   r on ST_Covers(r.boundary, l.geom)
-group by r.name
+join countries c on c.country_id = r.country_id
+group by r.name, c.name
 order by incidents desc
 limit 5;
 
@@ -227,7 +273,7 @@ where ST_DWithin(l.geom, ST_MakePoint(36.2304, 49.9935)::geography, 20000)
 order by km, i.event_date
 limit 5;
 
--- (c) Area and density: incidents per 1,000 km² (whole war)
+-- (c) Area and density: incidents per 1,000 km² (2022–2025)
 select r.name,
        round(ST_Area(r.boundary) / 1e6) as area_km2,
        count(i.incident_id) as incidents,
@@ -283,21 +329,24 @@ select jsonb_pretty((export_geojson(p_date_from => '2025-01-01', p_limit => 1) -
 Results on this data:
 - **(h)** "Bodies of two dead found at site of airstrike on thermal power plant in Akhtyrka" finds
   other headlines about bodies recovered after airstrikes (similarity 0.62–0.65).
-- **(a)** Donetsk 15,829, Kharkiv 3,526, Zaporizhzhia 2,591, …
-- **(c)** Donetsk has about 547 incidents per 1,000 km², roughly 5 times Kharkiv.
+- **(a)** Donetsk Oblast (Ukraine) 15,852, Gaza (Palestine) 6,903, Kharkiv Oblast 3,526,
+  Zaporizhzhia Oblast 2,591, Kherson Oblast 2,589.
+- **(c)** Gaza has about 18,900 incidents per 1,000 km², then Beirut, Banadir (Mogadishu) and
+  Donetsk Oblast (548).
 - **(e)** The query runs in about 0.1 ms.
-- **(a)** takes a few seconds, because it checks 29k points against the polygons.
+- **(a)** takes several seconds, because it checks 87,100 points against 1,657 polygons. The
+  loader does this once and stores the region on each location.
 
 10. **Admin console (Phase 5).** Set **Interface → Admin** and open **Admin**. Sign in with the
     admin account (setup step 4).
     - **ETL & embeddings (W6, UC01, UC02):**
-      - The UCDP source card shows the last load (29,102 loaded, 11,332 rejected), and the table
-        sizes are listed.
+      - The UCDP source card shows the last load (87,100 loaded, 330,868 rejected: other years,
+        imprecise places or dates), and the table sizes, including countries and conflicts.
       - The job history comes from `etl_jobs`.
       - **Regenerate embeddings** queues a request. The next `embed_reports.py` run picks it up
         and marks it done. The model runs in Python, not in the browser or the database.
     - **Manage records (W7, FR13, UC03):** pick *Incidents*, *Older than 01/03/2022*, *Tier A*
-      and press **Find**.
+      and press **Find** (511 incidents; the *Country* filter narrows them further).
       - Tick two rows and press **Archive**. The dialog first runs a dry run in the database and
         says exactly what will change. Confirm.
       - The two incidents are now hidden from the map, the searches, the export and the public
@@ -325,12 +374,14 @@ Results on this data:
 
 | ER entity / relationship (ER document) | SQL table(s) | What changed and why |
 |---|---|---|
-| LOCATION | `regions` + `locations` | `region → country` broke 3NF, so oblasts got their own table (with the boundary polygon). `geom` is `geography(Point, 4326)` with a GiST index; `geo_precision` added from UCDP. Key: `location_id`, also unique `(name, region_id)`. |
-| INCIDENT | `incidents` | `archived_at` (archive, FR13), `external_id` (the UCDP event id, unique), `verification_tier` limited to A/B/C, `event_type` limited to the 6 types. `embedding vector(384)` is kept but unused (incident descriptions are generated, see `docs/NORMALIZATION.md`). |
+| LOCATION | `countries` + `regions` + `locations` | `region → country` broke 3NF, so regions got their own table with the boundary polygon (`001`), and with worldwide data `country → ISO code, continent` broke it again, so countries got theirs (`011`). `geom` is `geography(Point, 4326)` with a GiST index; `geo_precision` added from UCDP. Key: `location_id`. `(name, region_id)` is **not** unique: UCDP uses one name for different points in a region (`docs/NORMALIZATION.md` §4). |
+| INCIDENT | `incidents` | `archived_at` (archive, FR13), `external_id` (the UCDP event id, unique), `verification_tier` limited to A/B/C, `event_type` limited to the 7 types ("Explosive attack" added in `011`), `conflict_id` → `conflicts`. The ER document's `embedding` column was dropped in `011` (descriptions are generated, so the vectors are on the headlines). |
 | CASUALTY, SUFFERS (1:N) | `casualties` (`incident_id` NOT NULL, `ON DELETE CASCADE`) | `injured` may be NULL = not reported. |
 | WEAPON | `weapons` | `name` unique. |
 | INVOLVES (M:N, attribute quantity) | `incident_weapons`, key `(incident_id, weapon_id)` | Deleting an incident removes its links (`CASCADE`); a weapon in use cannot be deleted (`RESTRICT`). |
 | OSINT_REPORT, DESCRIBES | `headlines` + `articles` + `article_incidents` | Decomposed to BCNF (`010_articles_bcnf.sql`). `headlines(title, embedding)` holds `title → embedding` with the HNSW index; `articles` stores each article once (key `(source_name, published_date, title)`, `archived_at`); DESCRIBES is M:N in the real data (one article for several events), so `article_incidents` links them (`ON DELETE CASCADE` on both sides). The ER document's single `osint_reports` table was only 2NF (`docs/NORMALIZATION.md` §5). |
+| (not in the ER document) | `conflicts` | The UCDP conflict of each incident (name, type of violence): `conflict_id → name, violence_type`, so it has its own table (`011`). |
+| (not in the ER document) | `region_shapes`, `country_shapes` | Materialized views: simplified map shapes, refreshed by the loader. Derived data, not facts (`docs/NORMALIZATION.md` §7.3). |
 | (not in the ER document) | `etl_jobs` | ETL run history (rows read / loaded / rejected, status), also the "regenerate embeddings" queue. |
 | (not in the ER document) | `admin_log`, `query_stats_snapshots` | Admin change log (W7) and `pg_stat_statements` snapshots for the metrics page (W8). |
 
@@ -342,19 +393,20 @@ a signed-in admin and check the role themselves (`SECURITY DEFINER`).
 
 | Function | Arguments (all optional unless noted) | Returns | Used by | Access |
 |---|---|---|---|---|
-| `get_filter_options()` | none | incident types, regions, weapons in use, first/last date | W1 filters | Public |
-| `get_incidents(...)` | `date_from, date_to, event_type, region_id, weapon_id` | `[ {incident_id, event_date, event_type, verification_tier, location_name, lat, lon} ]` | W1 map, heatmap | Public |
-| `get_region_stats(...)` | `date_from, date_to, event_type, weapon_id` | GeoJSON FeatureCollection of oblasts with incident and death counts | W1 Regions layer | Public |
-| `get_monthly_counts(...)` | `event_type, region_id, weapon_id` | `[ {month, incidents} ]`, every month | W1 time slider | Public |
-| `get_incident_detail(incident_id)` | `incident_id` (required) | incident with location, casualty totals, weapons, linked articles (`reports`) | W4 detail | Public |
-| `radius_search(lat, lon, km, ...)` | `lat, lon, km` (required, 1–100 km), `date_from, date_to, event_type, weapon_id, max_rows` | `{center, km, total, returned, incidents: [... distance_km]}` nearest first | W2 | Public |
-| `semantic_search(query, ...)` | `query vector(384)` (required), `top_k` (1–100), `source, date_from, date_to, event_type` | `{results: [ {article_id, title, source_name, published_date, similarity, incident_count, incidents} ]}` | W3 | Public |
+| `get_filter_options()` | none | incident types, countries (ISO code, continent, count, map box), regions (with country), weapons in use, first/last date | W1 filters | Public |
+| `get_map_incidents(...)` | `date_from, date_to, event_type, region_id, weapon_id, country_id` | `{incidents: [[id, date, type, tier, location_id]], locations: [[location_id, name, lat, lon]]}`: compact, each location once (`012`) | W1 map, heatmap | Public |
+| `get_incidents(...)` | same as `get_map_incidents` | `[ {incident_id, event_date, event_type, verification_tier, location_name, lat, lon} ]` (one object per incident) | API users | Public |
+| `get_region_stats(...)` | `date_from, date_to, event_type, weapon_id, country_id` | GeoJSON FeatureCollection with incident and death counts: countries (`level: country`), or the regions of `country_id` (`level: region`) | W1 Regions layer | Public |
+| `get_monthly_counts(...)` | `event_type, region_id, weapon_id, country_id` | `[ {month, incidents} ]`, every month | W1 time slider | Public |
+| `get_incident_detail(incident_id)` | `incident_id` (required) | incident with location (region, country), UCDP conflict, casualty totals, weapons, linked articles (`reports`) | W4 detail | Public |
+| `radius_search(lat, lon, km, ...)` | `lat, lon, km` (required, 1–100 km), `date_from, date_to, event_type, weapon_id, max_rows` | `{center, km, total, returned, incidents: [... distance_km, country]}` nearest first | W2 | Public |
+| `semantic_search(query, ...)` | `query vector(384)` (required), `top_k` (1–100), `source, date_from, date_to, event_type, country_id` | `{results: [ {article_id, title, source_name, published_date, similarity, incident_count, incidents} ]}` | W3 | Public |
 | `get_report_sources()` | none | sources with 20+ articles, total and embedded article counts | W3 filters, header | Public |
-| `export_geojson(...)` | map filters or `lat, lon, km`; `incident_fields, casualties, weapons, reports`; `after_id, limit` (paging, ≤ 5,000) | one page of a GeoJSON FeatureCollection + `total`, `next_after_id`, `page_after_ids` | W5 export | Public |
+| `export_geojson(...)` | map filters (with `country_id`) or `lat, lon, km`; `incident_fields, casualties, weapons, reports`; `after_id, limit` (paging, ≤ 5,000) | one page of a GeoJSON FeatureCollection + `total`, `next_after_id`, `page_after_ids` | W5 export | Public |
 | `is_admin()` | none | true / false for the caller's token | Admin UI | Public |
 | `admin_overview()` | none | job history, table counts, embedding status, change log | W6, W7 | Admin |
 | `admin_request_embeddings()` / `admin_cancel_embeddings()` | none | the queued request / number cancelled | W6 | Admin |
-| `admin_find_records(table, ...)` | `table` ('incidents' or 'articles', required), `older_than, tier, status, offset, limit, ids_only` | `{total, rows}` or `{total, ids}` | W7 | Admin |
+| `admin_find_records(table, ...)` | `table` ('incidents' or 'articles', required), `older_than, tier, status, offset, limit, ids_only, country_id` (incidents only) | `{total, rows}` or `{total, ids}` | W7 | Admin |
 | `admin_change_records(table, action, ids, dry_run)` | `table`, `action` ('archive', 'restore', 'delete'), `ids` (≤ 2,000; ≤ 100,000 for a dry run) | `{requested, found, changed, casualties, weapon_links, article_links, articles}` | W7 | Admin |
 | `admin_metrics()` | none | tiles, 24 hourly buckets, slowest functions, GiST/HNSW index stats | W8 | Admin |
 
@@ -367,7 +419,7 @@ cannot be called through the API.
 | Symptom | Fix |
 |---|---|
 | "Supabase is not configured" | `app/.env` is missing or still has the example values. Fill it in and restart `npm run dev`. |
-| "Could not find the function …" | Run the migration files in order (001 to 010). |
+| "Could not find the function …" | Run the migration files in order (001 to 012). |
 | A red banner with **Retry** | A request failed (network or database). The banner says which; press Retry. Notices in the top-right corner are confirmations and close on their own. |
 | "Time slider unavailable" or export fails with "function not found" | `006_map_export.sql` has not been run. |
 | Admin: "Not an admin account" | Give the account the admin role (setup step 4), then sign out and in again. |
@@ -377,7 +429,7 @@ cannot be called through the API.
 | Semantic search: "No report has an embedding yet" | Run `etl/embed_reports.py` (setup step 2). |
 | Map shows 0 incidents | The ETL has not been run (step 2). |
 | Grey map with no streets | The base map comes from Esri. If several tiles fail, the app switches to OpenStreetMap on its own. If both are grey, the network is blocking them. |
-| Slow first load | The default view (12 months, about 5.6k incidents) takes a few seconds. All 29k incidents (2022–2025) take about 2–3 s over the API. |
+| Slow first load | The default view (12 months, about 21,000 incidents worldwide) is about 300 KB compressed. The first query after the database was idle reads from disk and can pass the 3 s limit ("canceling statement due to statement timeout"); the app retries it once on its own. If it still fails, press **Retry**. |
 
 ## How it was tested
 
@@ -395,6 +447,28 @@ cannot be called through the API.
   - The detail view's figures match the database, injuries show as n/r, and there are no fake
     links.
   - There is no horizontal scroll on a phone and no console errors.
+- **Phase 7 (worldwide data, 3 Dec 2026):**
+  - **The load:** a dry run, then the real load (one transaction). All 87,100 incidents are
+    placed in a region; none is more than 30 km outside every polygon. All 80,486 headlines
+    have a vector.
+  - **Against UCDP's own labels:** the country matches for all 87,100 events. The region
+    matches UCDP's first-level label for 97.6% (names compared allowing for spelling). The rest
+    are other names for the same place (Liban-Sud = South Lebanon), a different level
+    (Philippine regions against provinces), units newer than the polygons (Mali's Ménaka), or
+    a town on a river border (Juazeiro, Bahia, filed in Pernambuco on the 2006 polygon).
+  - **That check found three wrong boundary files** (Ethiopia, Myanmar, Tanzania). After
+    pinning them to geoBoundaries v6.0.0, they agree 99.3%, 99.4% and 94.8%, and test cities
+    (Hakha, Loikaw, Mwanza, Semera, Jijiga) fall in the right region. A scan of every region for
+    large pieces far from the rest found only real islands.
+  - **SQL:** every function changed in `012` gives identical output before and after (`md5`
+    over 19 calls), also as `anon` with archived rows; filtered semantic search returns the
+    true top 20; admin find, archive, restore and the counts work as a simulated admin, and
+    the public key is refused. Normal forms re-checked (`docs/NORMALIZATION.md` §7.4).
+  - **Timings:** every public function runs in 2–410 ms in the database and returns HTTP 200
+    through the API (`docs/PERFORMANCE.md` §7).
+  - **Browser (headless Chromium, real data):** world map, country choropleth, country and
+    region filters (Sudan, Ethiopia), heatmap, export dialog, radius search (Gaza City),
+    incident detail with conflict, semantic search with a country filter. No console errors.
 - **Phase 5 (admin console):**
   - **40 SQL checks.** Signed-in users are simulated the way the Supabase API does it (role
     `authenticated` plus the token's claims). Every write was rolled back.

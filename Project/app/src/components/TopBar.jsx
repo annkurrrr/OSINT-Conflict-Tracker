@@ -24,7 +24,7 @@ export default function TopBar({ mode, onModeChange, tab, onTabChange }) {
         <span className="brand-name">OSINT Conflict Tracker</span>
         <span
           className="data-badge"
-          title="Real conflict events from the UCDP Georeferenced Event Dataset 26.1 (Uppsala University), 24 Feb 2022 – 31 Dec 2025"
+          title="Real conflict events worldwide from the UCDP Georeferenced Event Dataset 26.1 (Uppsala University), 1 Jan 2022 – 31 Dec 2025"
         >
           Data: UCDP GED 26.1
         </span>

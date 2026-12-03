@@ -10,3 +10,4 @@ __pycache__/
 app/node_modules/
 app/dist/
 app/public/models/
+data/

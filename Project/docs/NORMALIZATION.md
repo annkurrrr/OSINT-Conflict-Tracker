@@ -1,7 +1,7 @@
 # Normalisation: 1NF to BCNF
 
 This document checks every table in the live database against 1NF, 2NF, 3NF and BCNF.
-- **Dependencies were tested against the data.** Where a functional dependency (FD) might hold, it was checked with SQL on the real data (29,102 incidents, 36,743 report rows) on 17 Nov 2026, not only assumed.
+- **Dependencies were tested against the data.** Where a functional dependency (FD) might hold, it was checked with SQL on the real data (29,102 incidents, 36,743 report rows) on 17 Nov 2026, not only assumed. Sections 3–6 keep the figures of that Ukraine-only data; section 7.4 re-runs the main checks on the worldwide data (3 Dec 2026).
 - **Result: every table is now in BCNF.** The check found one table, `osint_reports`, in 2NF but **not 3NF**. Section 5 shows the problem and the decomposition, which was then applied on 18 Nov 2026 (`010_articles_bcnf.sql`, section 5.4).
 - **The ER document is wrong on two points.** It says all six tables are in BCNF "because in every table the only determinant is a candidate key". That missed `region → country` in LOCATION (fixed by the `regions` split) and `title → embedding` in OSINT_REPORT (fixed by `010_articles_bcnf.sql`).
 
@@ -25,9 +25,11 @@ Keys are shown as **PK** (primary key) and **CK** (other candidate key, enforced
 
 | Table | Columns | Keys |
 |---|---|---|
-| `regions` | region_id, name, country, iso_code, boundary | PK region_id · CK (name, country) · CK iso_code |
-| `locations` | location_id, name, region_id **FK**, geom, geo_precision | PK location_id · CK (name, region_id) |
-| `incidents` | incident_id, location_id **FK**, event_date, event_type, description, source, verification_tier, embedding, archived_at, external_id | PK incident_id · CK external_id |
+| `countries` | country_id, name, iso_a3, continent, subregion | PK country_id · CK name · CK iso_a3 |
+| `regions` | region_id, name, country_id **FK**, iso_code, boundary | PK region_id · CK (name, country_id) · CK iso_code |
+| `locations` | location_id, name, region_id **FK**, geom, geo_precision | PK location_id |
+| `conflicts` | conflict_id, name, violence_type | PK conflict_id (UCDP's conflict id) |
+| `incidents` | incident_id, location_id **FK**, conflict_id **FK**, event_date, event_type, description, source, verification_tier, archived_at, external_id | PK incident_id · CK external_id |
 | `casualties` | casualty_id, incident_id **FK**, killed, injured, civilian_count, military_count, reported_by | PK casualty_id |
 | `weapons` | weapon_id, name, category, origin_country, range_km | PK weapon_id · CK name |
 | `incident_weapons` | incident_id **FK**, weapon_id **FK**, quantity | PK (incident_id, weapon_id) |
@@ -38,7 +40,7 @@ Keys are shown as **PK** (primary key) and **CK** (other candidate key, enforced
 | `admin_log` | log_id, at, user_id, email, action, table_name, requested, changed, details | PK log_id |
 | `query_stats_snapshots` | taken_at, fn, calls, total_ms, max_ms | PK (taken_at, fn) |
 
-`regions` to `incident_weapons` come from the ER document, with `regions` split out of LOCATION. `headlines`, `articles` and `article_incidents` replace the ER document's OSINT_REPORT (section 5). `etl_jobs`, `admin_log` and `query_stats_snapshots` support the ETL (Phase 2) and the admin console (Phase 5).
+`regions` to `incident_weapons` come from the ER document, with `regions` split out of LOCATION. `headlines`, `articles` and `article_incidents` replace the ER document's OSINT_REPORT (section 5). `countries` and `conflicts` came with the worldwide data (section 7). `etl_jobs`, `admin_log` and `query_stats_snapshots` support the ETL (Phase 2) and the admin console (Phase 5). The two materialized views `region_shapes` and `country_shapes` hold derived map shapes, not facts (section 7.3).
 The checks in sections 4 and 5 were made on the old `osint_reports` table, before the change; section 5.4 checks the new tables.
 
 ## 3. From the ER document to BCNF: the `regions` split (PLAN.md fix 6)
@@ -81,8 +83,9 @@ LOCATIONS(location_id, name, region_id, geom, geo_precision)
 - A polygon could in theory determine the region too, but its uniqueness is not enforced, and the polygon is the data, not an identifier. Even if `boundary` were a determinant it would be a candidate key, which BCNF allows.
 
 ### `locations`: BCNF
-- **FDs:** `location_id → name, region_id, geom, geo_precision`, and `(name, region_id) → location_id, …`
-- **Checked on the data:** 160 place names occur in two or more oblasts (for example several villages with the same name). So `name` alone is **not** a key, while `(name, region_id)` is, and is enforced.
+- **FD:** `location_id → name, region_id, geom, geo_precision`
+- **`(name, region_id)` is not a key.** The ER document made it unique, but UCDP uses one place name for different points in the same region (for example a district name and a village inside it), so `002_real_data.sql` dropped that constraint. In the data, 137 `(name, region_id)` pairs occur more than once (59 in the Ukraine-only data). The loader keeps one row per `(name, point)`.
+- **`geom → region_id` is not an FD by design.** The loader assigns the region with a spatial join restricted to the country UCDP filed the event under (section 7.1), so the same point can be filed in different regions on either side of a border, and a reload with other polygons can move it. The region is a recorded fact about the location row, not a function of the point. In the loaded data no point is filed in more than one region (0, query in section 7.4), but nothing in the schema forbids it.
 - **Precision:** `geo_precision` describes how exact this particular point is. It depends on the whole key, not on the name or the region.
 
 ### `incidents`: BCNF, with one derived column to be aware of
@@ -221,9 +224,11 @@ ARTICLE_INCIDENTS(article_id FK, incident_id FK, PRIMARY KEY (article_id, incide
 
 | Table | Highest normal form | Notes |
 |---|---|---|
-| `regions` | BCNF | three candidate keys |
+| `countries` | BCNF | three candidate keys: `country_id`, `name`, `iso_a3` (section 7.1) |
+| `regions` | BCNF | three candidate keys; the country's attributes moved to `countries` (section 7.1) |
+| `conflicts` | BCNF | `conflict_id → name, violence_type` (section 7.2) |
 | `locations` | BCNF | after the `regions` split. The ER version was only 2NF (`region → country`) |
-| `incidents` | BCNF | `description` is derived display text (cross-table redundancy, accepted) |
+| `incidents` | BCNF | `description` is derived display text (cross-table redundancy, accepted); conflict facts moved to `conflicts` (section 7.2) |
 | `casualties` | BCNF | `killed ≠ civilian + military` in 143 rows, so there is no hidden FD |
 | `weapons` | BCNF | `name` is also a key |
 | `incident_weapons` | BCNF | M:N with an attribute. 4NF also holds |
@@ -234,6 +239,7 @@ ARTICLE_INCIDENTS(article_id FK, incident_id FK, PRIMARY KEY (article_id, incide
 | `etl_jobs` | BCNF | |
 | `admin_log` | BCNF | email recorded as it was at the time (audit), not an FD |
 | `query_stats_snapshots` | BCNF | |
+| `region_shapes`, `country_shapes` | (materialized views) | derived data, rebuilt from `regions` and `locations`; not base facts (section 7.3) |
 
 ### How the checks were run
 
@@ -272,3 +278,71 @@ where not exists (select 1 from article_incidents x where x.article_id = a.artic
 -- no headline without an article, and one vector per headline (title is the key)
 select count(*) from headlines h where not exists (select 1 from articles a where a.title = h.title);
 ```
+
+## 7. The worldwide extension (`011_world.sql`, 3 Dec 2026)
+
+The data now covers conflict events in every country (UCDP GED 2022–2025: 87,100 incidents in 85 countries, 1,657 regions, 507 UCDP conflicts). Two new facts arrived with it, and each got its own table so that every determinant stays a key.
+
+### 7.1 `countries`: split out of `regions`
+
+With one country, `regions.country` was a plain text value. Worldwide, each country also has an ISO code and a continent (used to group the country filter):
+
+```
+REGIONS(region_id, name, country, iso_a3, continent, subregion, iso_code, boundary)
+  region_id → name, country, iso_code, boundary
+  country   → iso_a3, continent, subregion        -- a fact about the country, not the region
+```
+
+Keeping them in `regions` would make `region_id → country → continent` a **transitive dependency (not 3NF)**: Mexico's continent would be repeated in all its 32 regions (update anomaly), a country could not be stored before its first region (insertion anomaly), and deleting a country's last region would lose its ISO code (deletion anomaly). So:
+
+```
+COUNTRIES(country_id, name, iso_a3, continent, subregion)   CK name, CK iso_a3
+REGIONS(region_id, name, country_id → countries, iso_code, boundary)
+```
+
+- **Lossless:** `country_id` is the key of `countries`.
+- **Dependency-preserving:** `country → …` is checked in `countries`, `region → country` in `regions`.
+- **Keys:** `name` and `iso_a3` are both unique, so `countries` is BCNF; `regions` keeps `(name, country_id)` and `iso_code` as candidate keys (the loader drops a region code that is missing or repeated in the source).
+- **The migration moved the data in place:** the 27 Ukraine regions got `country_id` = Ukraine, then `regions.country` was dropped.
+
+### 7.2 `conflicts`: split out of `incidents`
+
+UCDP files every event under a conflict (`conflict_new_id`), with a name ("Russia - Ukraine", "Sudan: Government", "Mexico: Sinaloa Cartel - CJNG") and a type of violence (1 state-based, 2 non-state, 3 one-sided). Stored on each incident,
+
+```
+incident_id → conflict_id → conflict_name, violence_type
+```
+
+would again be transitive. So `conflicts(conflict_id, name, violence_type)` holds them once, and `incidents.conflict_id` is a foreign key. **Checked on the source data:** each of the 507 conflict ids has exactly one name and one type in all 87,100 events (0 inconsistent), so `conflict_id → name, violence_type` holds and `conflict_id` is the key. (103 are state-based, 250 non-state and 154 one-sided.)
+
+The old `incidents.embedding` column (unused since 010 moved the vectors to `headlines`) was dropped at the same time.
+
+### 7.3 Derived data: the two materialized views
+
+`region_shapes` (simplified GeoJSON per region) and `country_shapes` (the union of a country's regions, simplified, and the box around its event locations) are **materialized views**, not tables. They store nothing new: each row is computed from `regions` and `locations` by the view's query, and `etl/load_ucdp.py` refreshes both after every load. They exist for speed (simplifying and merging 1,657 polygons on every map request would be slow), so they are outside the normal-form analysis, in the same way as an index. The base facts stay in BCNF tables.
+
+### 7.4 Checks
+
+```sql
+-- countries: no repeated name or ISO code (both enforced as UNIQUE)
+select count(*) - count(distinct name), count(*) - count(distinct iso_a3) from countries;   -- 0, 0
+
+-- every incident's conflict exists, and only UCDP incidents lack one
+select count(*) from incidents where conflict_id is null;                                   -- 0
+
+-- the same point filed in more than one region (see the locations note in section 4)
+select count(*) from (select geom from locations group by geom
+                      having count(distinct region_id) > 1) t;                              -- 0
+```
+
+The main checks of sections 3–6, re-run on the worldwide data (3 Dec 2026):
+
+| Check | Result |
+|---|---|
+| `regions`: a region name alone is not a key | 20 names occur in 2+ countries; `(name, country_id)` has 0 duplicates (UNIQUE) |
+| `regions.iso_code` | 147 of 1,657 regions have no code in the source (NULL, allowed by the UNIQUE key) |
+| `incidents.external_id` (UCDP event id) | 0 duplicates, so it stays a candidate key |
+| `casualties`: one row per incident | 87,100 rows, 0 incidents with none or two |
+| `casualties`: `killed = civilian_count + military_count`? | 64,622 rows yes, 22,478 more killed (deaths of unknown status), 0 fewer: not an FD, so `killed` is stored, as in section 4 |
+| `articles`: `(source_name, published_date, title)` | 0 duplicates (the key) |
+| `articles` → `headlines` | 86,211 articles share 80,486 distinct headlines: one vector per headline, as in section 5 |

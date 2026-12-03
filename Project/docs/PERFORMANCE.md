@@ -1,5 +1,9 @@
 # Query performance (objective 3)
 
+> **Two measurements.** Sections 2–5 were measured on the Ukraine-only data (17 Nov 2026).
+> Section 7 is the current state: the worldwide data of Phase 7 (3 Dec 2026), the problems it
+> exposed, and how migration `012_world_perf.sql` fixed them. Section 6 lists the current indexes.
+
 Measured on 17 Nov 2026 against the live Supabase database:
 - PostgreSQL 17, PostGIS 3.3.7, pgvector 0.8.2, on Supabase's smallest shared instance (`shared_buffers` 224 MB).
 - 29,102 incidents, 2,318 locations, 27 oblast polygons, 36,743 report headlines with 384-number embeddings.
@@ -17,7 +21,7 @@ Measured on 17 Nov 2026 against the live Supabase database:
 - **"Index OFF"** reruns the same query with `enable_indexscan`, `enable_bitmapscan` and `enable_indexonlyscan` turned off for that transaction. That shows the cost without the index on the same data.
 - **Round-trip time** is measured from a client over the internet through the Supabase REST API, which is what the browser does. It is the median of 7 calls.
 - **Nothing was changed.** Every test ran inside a transaction that was rolled back, including the 1M-point table.
-- The scripts are listed in section 7. The numbers vary from run to run on a shared instance; the tables give the spread.
+- The scripts are listed in section 8. The numbers vary from run to run on a shared instance; the tables give the spread.
 
 ## 2. The app's database functions (time inside the database)
 
@@ -140,19 +144,116 @@ Round trip from a client over the internet to the Supabase REST API (median of 7
 
 ## 6. Indexes in the database and what uses them
 
+Current (after `012_world_perf.sql`):
+
 | Index | Type | Used by |
 |---|---|---|
 | `locations_geom_gix` | GiST on `geography(Point)` | radius search (`ST_DWithin`), nearest-neighbour (`<->`), radius export |
-| `regions_boundary_gix` | GiST on the oblast polygons | point-in-polygon (`ST_Covers`), spatial join |
-| `osint_reports_embedding_hnsw` | HNSW (`vector_cosine_ops`) | semantic search (`<=>`) |
-| `incidents_event_date_idx`, `incidents_event_type_idx`, `incidents_location_idx` | B-tree | date, type and join filters |
-| `osint_reports_incident_idx`, `casualties_incident_idx`, `incident_weapons_pkey` | B-tree | the detail view and export joins |
-| `osint_reports_title_idx` | B-tree | grouping identical headlines (semantic results, the embedding ETL) |
-| `osint_reports_source_idx`, `osint_reports_no_embedding_idx` | partial B-tree | report source list, "missing embedding" count |
+| `regions_boundary_gix` | GiST on the region polygons | point-in-polygon (`ST_Covers`), the spatial join of the ETL |
+| `headlines_embedding_hnsw` | HNSW (`halfvec_cosine_ops`) | semantic search (`<=>`) |
+| `incidents_live_cover` | partial B-tree with `INCLUDE`, non-archived incidents | the map, choropleth, time slider and filter lists read it alone (index-only scans, section 7.3) |
+| `incidents_event_date_idx`, `incidents_event_type_idx`, `incidents_location_idx`, `incidents_conflict_idx` | B-tree | date, type and join filters |
+| `regions_country_idx`, `locations_region_idx` | B-tree | the country and region filters |
+| `casualties_incident_killed_idx` | B-tree with `INCLUDE (killed)` | death counts (choropleth), the detail view and export |
+| `article_incidents_pkey`, `article_incidents_incident_idx`, `incident_weapons_pkey` | B-tree | the detail view, export and semantic results |
+| `articles_title_idx`, `headlines_pkey` | B-tree | joining articles to their headline vector |
+| `articles_source_idx` | partial B-tree | report source list |
+| `incidents_archived_idx`, `articles_archived_idx`, `headlines_unembedded_idx` | partial B-tree (normally empty) | the exceptions: archived rows, headlines without a vector |
+| `region_shapes_pk`, `country_shapes_pk` | B-tree on the materialized views | the simplified shapes of the choropleth |
 
 The admin console's **Query metrics** page (W8) shows the live call counts and mean times of these functions, read from `pg_stat_statements`, and the scans and cache hit rate of the GiST and HNSW indexes.
 
-## 7. Reproducing the numbers
+## 7. Worldwide data (Phase 7, 3 Dec 2026)
+
+Data: 87,100 incidents in 85 countries, 18,047 locations, 1,657 region polygons, 86,211 articles,
+80,486 headline vectors (`halfvec(384)`). Database size 360 MB of the free tier's 500 MB.
+
+### 7.1 What went wrong at 3× the data
+
+The public API stops a query after **3 seconds** (`anon` role; 8 s when signed in). With the
+worldwide data, first calls after other work timed out (HTTP 500, code 57014), although the same
+calls took 100–500 ms once cached:
+
+| Problem | Cause | Measured before |
+|---|---|---|
+| Map, choropleth and time slider read ~111,000 pages per call | A `language sql` function is planned **without its argument values**, so `(p_x is null or ...)` cannot be simplified, and the planner chose per-row index lookups | 111,314 pages for the time slider, against 3,675 for the same query planned with the values |
+| `export_geojson` slowed down after 5 calls | plpgsql plans with the real values for 5 calls, then may switch to one generic plan | 2.2–2.7 s per page (477,000 pages) instead of 0.35–0.7 s |
+| Filtered semantic search: 1.1 s per country filter | `region_id in (select ...)` inside an `OR` cannot become a join, so every article link was scanned | 1.1 s instead of 0.06 s (Sudan) |
+| Semantic search with a narrow filter: up to 5.2 s cold | the HNSW scan walks thousands of neighbours before 20 pass a rare filter | 28 ms warm, 5.2 s cold (type "Explosive attack") |
+| `get_report_sources`: 0.8 s warm, 6.8 s cold | it read the whole `headlines` table (77 MB, vectors inline) to count embedded ones | |
+| `admin_overview` passed 8 s cold | same count of embedded headlines | 586 ms warm for that count alone |
+| Every cold full read of `incidents` | 24 MB, mostly descriptions the map never shows; the free instance reads from disk slowly | `get_filter_options` 3.5–4.7 s on the first call |
+
+### 7.2 The fixes (`012_world_perf.sql`)
+
+1. **Custom plans.** `get_incidents`, `get_map_incidents`, `get_region_stats` and
+   `get_monthly_counts` run the same query from plpgsql with `plan_cache_mode = force_custom_plan`;
+   `export_geojson`, `radius_search` and `admin_find_records` got the same setting. Every output was
+   compared before and after with `md5` (19 calls, several filter combinations): identical.
+2. **Compact map payload.** `get_map_incidents` sends `[id, date, type, tier, location_id]` per
+   incident and each location once: 5 MB instead of 16 MB for all dates.
+3. **Semantic search, two paths.** If the type, country or source filters leave at most 3,000
+   articles, they are ranked exactly (no index); otherwise HNSW as before. The country filter is a
+   join to `regions`.
+4. **Counts without the vectors.** Embedded headlines = all − those without a vector (a partial
+   index, normally empty). `get_report_sources` counts per source with an index and only looks at
+   the exceptions (archived incidents). It is `security definer`, because Row Level Security hides
+   archived incidents from the API roles; it returns counts only.
+5. **Covering indexes** (section 6): `incidents_live_cover` (5 MB) and
+   `casualties_incident_killed_idx`. The ETL now runs `VACUUM (ANALYZE)` after a load, which
+   index-only scans need.
+6. **The app retries once on a timeout** (`app/src/lib/api.js`). A timed-out statement is rolled
+   back, so a retry is safe, and the failed attempt has already read the data into memory.
+
+### 7.3 Results (database time, role `anon`, warm, median of 5)
+
+| Function call | Median | Min – max | Pages read |
+|---|---:|---:|---:|
+| `get_filter_options` | 97 ms | 94 – 102 | 4,100 |
+| `get_map_incidents`, 2025, world (W1 default) | 95 ms | 92 – 109 | 452 |
+| `get_map_incidents`, all dates, world | 409 ms | 341 – 480 | 935 |
+| `get_map_incidents`, all dates, Sudan | 25 ms | 25 – 27 | 1,113 |
+| `get_region_stats`, 2025, world (countries) | 91 ms | 89 – 118 | 1,487 |
+| `get_region_stats`, 2025, Ukraine (regions) | 54 ms | 53 – 63 | 896 |
+| `get_monthly_counts`, world | 67 ms | 66 – 70 | 718 |
+| `radius_search`, Gaza City 10 km, 2024 | 24 ms | 23 – 25 | 2,189 |
+| `radius_search`, Kharkiv 50 km, all dates | 14 ms | 14 – 14 | 1,876 |
+| `semantic_search` top 20, no filter | 12 ms | 12 – 131 | 7,186 |
+| `semantic_search` top 20, country = Sudan (exact path) | 46 ms | 44 – 49 | 41,364 |
+| `semantic_search` top 20, type = Explosive attack (exact path) | 40 ms | 40 – 49 | 33,556 |
+| `export_geojson`, one 2,000-feature page | 361 ms | 350 – 378 | 15,774 |
+| `get_report_sources` | 20 ms | 20 – 20 | 197 |
+| `get_incident_detail` | 2 ms | 2 – 4 | 118 |
+
+Before the fixes the world map (all dates) read 165,455 pages, the 2025 choropleth 114,303 and
+the time slider 111,314; now 935, 1,487 and 718. Fewer pages is what matters on a cold cache.
+
+### 7.4 Semantic search accuracy with 80,486 `halfvec` vectors
+
+Recall = share of the exact top 20 that the HNSW index returns (30 real headlines, 8 conflict
+sentences, 2 off-topic sentences):
+
+| `ef_search` | Real headlines | Conflict sentences | Off-topic |
+|---:|---:|---:|---:|
+| 40 | 99.5% | 73.8% | 35.0% |
+| 100 | 99.5% | 88.8% | 90.0% |
+| 200 | 100% | 95.6% | 95.0% |
+| **400 (used)** | **100%** | **98.1%** | **97.5%** |
+| 1000 | 100% | 98.8% | 97.5% |
+
+`ef_search` 400 is still the right setting. With filters, the exact path returns the true top 20
+(checked against a full scan for 8 filtered queries); a broad filter such as type = Battle stays on
+the index and found 15 of the true top 20 in one test (the same with strict ordering). Storing the
+vectors as 16-bit `halfvec` halves their size, and the recall shows no loss.
+
+### 7.5 Over the internet
+
+From the test machine (India, slow line: about 0.6 s round trip and 30 KB/s download), every
+public call returned HTTP 200 after the fixes. The map's first load (2025, 21,354 incidents) is
+294 KB compressed. On a normal connection that is well under a second; on the test line it took
+about 6 s, nearly all of it transfer.
+
+## 8. Reproducing the numbers
 
 In the Supabase SQL Editor (each one is safe to run):
 
@@ -174,9 +275,14 @@ explain analyze select radius_search(49.9935, 36.2304, 20, '2025-01-01', '2025-1
 
 -- HNSW at work (uses an existing headline's vector as the query)
 explain analyze
-select report_id from osint_reports
-order by embedding <=> (select embedding from osint_reports where report_id = 19)
+select title from headlines
+order by embedding <=> (select embedding from headlines where embedding is not null limit 1)
 limit 20;
+
+-- A map call as the browser makes it (Phase 7: index-only scan of incidents_live_cover)
+set role anon;
+explain (analyze, buffers) select get_map_incidents('2025-01-01', '2025-12-31');
+reset role;
 ```
 
 The full measurement scripts (Node.js with `pg`) ran each query 8 times and also ran the 1M-point and recall tests:
@@ -184,5 +290,7 @@ The full measurement scripts (Node.js with `pg`) ran each query 8 times and also
 - `scale.mjs`: the 1M-point test;
 - `ef.mjs` and `ef2.mjs`: recall and timing per `ef_search`;
 - `rest_rt.mjs`: round trips.
+- Phase 7 (Python with `psycopg2`, section 7): server timings and pages read as `anon`, the
+  `md5` before/after comparison of every changed function, and the recall test per `ef_search`.
 
 They were kept outside the repository. Ask if you want them added under `docs/scripts/`.

@@ -6,6 +6,7 @@ export const TYPE_COLORS = {
   'Missile strike': '#e07a3f',
   Airstrike: '#7b4fd0',
   'Violence against civilians': '#8a5a00',
+  'Explosive attack': '#222222',
 }
 export const FALLBACK_COLOR = '#6b7280'
 
@@ -26,9 +27,11 @@ export const PRECISION_LABELS = {
   3: 'district level',
 }
 
-// Choropleth classes for the Regions layer (incidents per oblast).
+// Choropleth classes for the Regions layer (incidents per country in the
+// world view, per region inside a country). One hue, light to dark.
 export const REGION_BINS = [
-  { min: 1000, color: '#7f1d1d', label: '1,000+' },
+  { min: 5000, color: '#450a0a', label: '5,000+' },
+  { min: 1000, color: '#7f1d1d', label: '1,000 – 4,999' },
   { min: 200, color: '#b91c1c', label: '200 – 999' },
   { min: 50, color: '#ef4444', label: '50 – 199' },
   { min: 10, color: '#fca5a5', label: '10 – 49' },
@@ -79,8 +82,10 @@ export function describeFilters(scope, options) {
   else lines.push('Date: all dates')
   lines.push(`Incident type: ${scope.type || 'all types'}`)
   if (!scope.center) {
+    const country = options.countries?.find((c) => String(c.country_id) === String(scope.country))
+    lines.push(`Country: ${country ? country.name : 'all countries'}`)
     const region = options.regions.find((r) => String(r.region_id) === String(scope.region))
-    lines.push(`Region: ${region ? `${region.name}${region.country && region.country !== 'Ukraine' ? ` (${region.country})` : ''}` : 'all regions'}`)
+    lines.push(`Region: ${region ? region.name : 'all regions'}`)
   }
   if (scope.weapon) {
     const weapon = options.weapons.find((w) => String(w.weapon_id) === String(scope.weapon))

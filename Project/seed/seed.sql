@@ -3,29 +3,32 @@
 -- Real city names and coordinates; every incident, casualty figure and
 -- report is made up for the demo. Re-running this file replaces all data.
 -- OFFLINE FALLBACK ONLY: replaces the real UCDP data with 160 synthetic incidents.
--- Run after the files in supabase/migrations (001-010).
+-- Run after the files in supabase/migrations (001-012).
 -- =====================================================================
 set search_path = public, extensions;
 
 begin;
-truncate article_incidents, articles, headlines, incident_weapons, casualties, incidents, weapons, locations, regions
-  restart identity cascade;
+truncate article_incidents, articles, headlines, incident_weapons, casualties, incidents, conflicts,
+  weapons, locations, regions, countries restart identity cascade;
 
-insert into regions (region_id, name, country) values
-  (1, 'Kyiv City', 'Ukraine'),
-  (2, 'Kharkiv Oblast', 'Ukraine'),
-  (3, 'Odesa Oblast', 'Ukraine'),
-  (4, 'Dnipropetrovsk Oblast', 'Ukraine'),
-  (5, 'Zaporizhzhia Oblast', 'Ukraine'),
-  (6, 'Mykolaiv Oblast', 'Ukraine'),
-  (7, 'Kherson Oblast', 'Ukraine'),
-  (8, 'Lviv Oblast', 'Ukraine'),
-  (9, 'Sumy Oblast', 'Ukraine'),
-  (10, 'Chernihiv Oblast', 'Ukraine'),
-  (11, 'Donetsk Oblast', 'Ukraine'),
-  (12, 'Poltava Oblast', 'Ukraine'),
-  (13, 'Zhytomyr Oblast', 'Ukraine'),
-  (14, 'Vinnytsia Oblast', 'Ukraine');
+insert into countries (country_id, name, iso_a3, continent, subregion) values
+  (1, 'Ukraine', 'UKR', 'Europe', 'Eastern Europe');
+
+insert into regions (region_id, name, country_id) values
+  (1, 'Kyiv City', 1),
+  (2, 'Kharkiv Oblast', 1),
+  (3, 'Odesa Oblast', 1),
+  (4, 'Dnipropetrovsk Oblast', 1),
+  (5, 'Zaporizhzhia Oblast', 1),
+  (6, 'Mykolaiv Oblast', 1),
+  (7, 'Kherson Oblast', 1),
+  (8, 'Lviv Oblast', 1),
+  (9, 'Sumy Oblast', 1),
+  (10, 'Chernihiv Oblast', 1),
+  (11, 'Donetsk Oblast', 1),
+  (12, 'Poltava Oblast', 1),
+  (13, 'Zhytomyr Oblast', 1),
+  (14, 'Vinnytsia Oblast', 1);
 
 insert into locations (location_id, name, region_id, geom) values
   (1, 'Kyiv', 1, ST_SetSRID(ST_MakePoint(30.5234, 50.4501), 4326)::geography),
@@ -1097,11 +1100,14 @@ insert into article_incidents (article_id, incident_id) values
   (196, 159),
   (197, 160);
 
+select setval(pg_get_serial_sequence('countries', 'country_id'), (select coalesce(max(country_id), 1) from countries));
 select setval(pg_get_serial_sequence('regions', 'region_id'), (select coalesce(max(region_id), 1) from regions));
 select setval(pg_get_serial_sequence('locations', 'location_id'), (select coalesce(max(location_id), 1) from locations));
 select setval(pg_get_serial_sequence('weapons', 'weapon_id'), (select coalesce(max(weapon_id), 1) from weapons));
 select setval(pg_get_serial_sequence('incidents', 'incident_id'), (select coalesce(max(incident_id), 1) from incidents));
 select setval(pg_get_serial_sequence('casualties', 'casualty_id'), (select coalesce(max(casualty_id), 1) from casualties));
 select setval(pg_get_serial_sequence('articles', 'article_id'), (select coalesce(max(article_id), 1) from articles));
+refresh materialized view region_shapes;
+refresh materialized view country_shapes;
 
 commit;

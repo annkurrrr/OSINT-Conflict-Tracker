@@ -19,7 +19,8 @@ every stored vector identical to what the browser would compute.
 Steps:
   1. Reads the distinct headlines that still need a vector (or all, --all).
   2. Embeds them (no database transaction is open during this step).
-  3. In ONE transaction: copies (title, vector) into a temporary table,
+  3. In ONE transaction: copies (title, vector) into a temporary table
+     (binary COPY, 16-bit floats: the column is halfvec(384), see 011_world.sql),
      updates the headlines table (one row per headline, see
      010_articles_bcnf.sql) in a single UPDATE, rebuilds the
      HNSW index (faster than updating it row by row) and writes an etl_jobs
@@ -35,6 +36,7 @@ Usage (from the repo root):
 import argparse
 import io
 import os
+import struct
 import sys
 import time
 from contextlib import closing
@@ -83,8 +85,22 @@ class Embedder:
         return out
 
 
-def vector_literal(v):
-    return '[' + ','.join(f'{x:.6f}' for x in v) + ']'
+def copy_binary(rows):
+    """[(title, float32 vector)] -> a PostgreSQL binary COPY stream for (text, halfvec).
+
+    halfvec's binary form is int16 dimensions, int16 unused (0), then one
+    big-endian IEEE half float per dimension. Each vector takes 772 bytes
+    instead of ~3.8 KB as text, which matters for ~90,000 headlines.
+    """
+    buf = io.BytesIO()
+    buf.write(b'PGCOPY\n\xff\r\n\x00' + struct.pack('!ii', 0, 0))
+    for title, vec in rows:
+        t = title.encode('utf-8')
+        payload = struct.pack('!hh', len(vec), 0) + np.asarray(vec, dtype='>f2').tobytes()
+        buf.write(struct.pack('!hi', 2, len(t)) + t + struct.pack('!i', len(payload)) + payload)
+    buf.write(struct.pack('!h', -1))
+    buf.seek(0)
+    return buf
 
 
 def main():
@@ -126,15 +142,11 @@ def run(args, dsn, started):
 
     # 2. Embed each headline on its own (see the module docstring).
     t0 = time.time()
-    buf = io.StringIO()
+    rows = []
     for done, title in enumerate(titles, start=1):
-        vec = embedder.embed([title])[0]
-        # COPY text format: escape backslash, tab, newline, carriage return.
-        safe = (title.replace('\\', '\\\\').replace('\t', '\\t')
-                     .replace('\n', '\\n').replace('\r', '\\r'))
-        buf.write(f'{safe}\t{vector_literal(vec)}\n')
+        rows.append((title, embedder.embed([title])[0]))
         if done % 5000 == 0 or done == len(titles):
-            print(f'  embedded {done:,}/{len(titles):,} ({time.time() - t0:.0f} s)')
+            print(f'  embedded {done:,}/{len(titles):,} ({time.time() - t0:.0f} s)', flush=True)
 
     # 3. Write everything in ONE transaction on a fresh connection.
     #    Leaving the "with conn" block commits; an exception rolls back.
@@ -142,9 +154,8 @@ def run(args, dsn, started):
         with conn, conn.cursor() as cur:
             cur.execute('set search_path = public, extensions')
             cur.execute("set local statement_timeout = '30min'")
-            cur.execute('create temp table emb (title text primary key, embedding vector(384)) on commit drop')
-            buf.seek(0)
-            cur.copy_expert('copy emb (title, embedding) from stdin', buf)
+            cur.execute('create temp table emb (title text primary key, embedding halfvec(384)) on commit drop')
+            cur.copy_expert('copy emb (title, embedding) from stdin with (format binary)', copy_binary(rows))
 
             # Rebuilding the index once is much faster than maintaining it for every updated row.
             cur.execute('drop index if exists headlines_embedding_hnsw')
@@ -158,7 +169,7 @@ def run(args, dsn, started):
             cur.execute("set local maintenance_work_mem = '96MB'")
             t1 = time.time()
             cur.execute('create index headlines_embedding_hnsw on headlines '
-                        'using hnsw (embedding vector_cosine_ops)')
+                        'using hnsw (embedding halfvec_cosine_ops)')
             cur.execute('analyze headlines')
             print(f'HNSW index built in {time.time() - t1:.0f} s')
 
@@ -188,6 +199,13 @@ def run(args, dsn, started):
                 print('dry run: rolled back, nothing changed')
                 return
     print('committed')
+    # Clear the old row versions and refresh statistics (cannot run in a transaction).
+    with closing(psycopg2.connect(dsn)) as conn:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("set statement_timeout = '30min'")
+            cur.execute('vacuum (analyze) public.headlines')
+    print('vacuumed headlines')
 
 
 if __name__ == '__main__':

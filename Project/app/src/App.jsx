@@ -13,8 +13,9 @@ import { configMissing } from './lib/supabase'
 import { getFilterOptions, getIncidents, getRegionStats, getMonthlyCounts } from './lib/api'
 import { shiftDate, todayISO, describeFilters } from './lib/format'
 
-const EMPTY_OPTIONS = { event_types: [], regions: [], weapons: [], min_date: null, max_date: null }
-const EMPTY_FILTERS = { from: '', to: '', type: '', region: '', weapon: '' }
+const EMPTY_OPTIONS = { event_types: [], countries: [], regions: [], weapons: [], min_date: null, max_date: null }
+const EMPTY_FILTERS = { from: '', to: '', type: '', country: '', region: '', weapon: '' }
+const FILTER_KEYS = Object.keys(EMPTY_FILTERS)
 
 export default function App() {
   if (configMissing) return <SetupNotice />
@@ -25,7 +26,7 @@ export default function App() {
   )
 }
 
-/** Default view: the most recent 12 months of data (the full range has ~29k incidents). */
+/** Default view: the whole world, most recent 12 months of data (all four years have ~87k incidents). */
 function defaultFilters(o) {
   if (!o.max_date) return EMPTY_FILTERS
   const yearBefore = shiftDate(o.max_date, -364)
@@ -98,7 +99,7 @@ function Shell() {
         />
       )}
       {adminOpened && mode === 'admin' && (
-        <AdminPage visible={tab === 'admin'} onDataChanged={dataChanged} />
+        <AdminPage visible={tab === 'admin'} onDataChanged={dataChanged} countries={options?.countries ?? []} />
       )}
       {selectedId != null && <IncidentModal incidentId={selectedId} onClose={closeModal} />}
     </div>
@@ -165,12 +166,13 @@ function MapHome({ options, defaults, analyst, visible, onSelect, optionsFailed,
   //    filters. They do not depend on the dates, so they are not reloaded
   //    when the slider moves.
   const barType = effective?.type ?? ''
+  const barCountry = effective?.country ?? ''
   const barRegion = effective?.region ?? ''
   const barWeapon = effective?.weapon ?? ''
   useEffect(() => {
     if (!effective) return
     const requestId = ++monthsRequestRef.current
-    getMonthlyCounts({ type: barType, region: barRegion, weapon: barWeapon })
+    getMonthlyCounts({ type: barType, country: barCountry, region: barRegion, weapon: barWeapon })
       .then((rows) => {
         if (requestId !== monthsRequestRef.current) return
         setMonths(rows)
@@ -180,7 +182,7 @@ function MapHome({ options, defaults, analyst, visible, onSelect, optionsFailed,
         if (requestId === monthsRequestRef.current) setMonthsError(err.message)
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [Boolean(effective), barType, barRegion, barWeapon, dataVersion, attempt])
+  }, [Boolean(effective), barType, barCountry, barRegion, barWeapon, dataVersion, attempt])
 
   // The slider sets the same date filters as the date fields, at once.
   const setDates = useCallback((from, to) => {
@@ -191,7 +193,7 @@ function MapHome({ options, defaults, analyst, visible, onSelect, optionsFailed,
   // Export is an Analyst tool: close the dialog when leaving Analyst mode.
   if (exportOpen && !analyst) setExportOpen(false)
   const exportLines = useMemo(() => (effective ? describeFilters(effective, options) : []), [effective, options])
-  const draftDiffers = Boolean(applied) && ['from', 'to', 'type', 'region', 'weapon'].some((k) => (draft[k] ?? '') !== (applied[k] ?? ''))
+  const draftDiffers = Boolean(applied) && FILTER_KEYS.some((k) => (draft[k] ?? '') !== (applied[k] ?? ''))
 
   const apply = () => setApplied({ ...draft })
   const reset = () => {
@@ -199,17 +201,21 @@ function MapHome({ options, defaults, analyst, visible, onSelect, optionsFailed,
     setDraft(defaults)
     setApplied({ ...defaults })
   }
-  // Clicking a region on the Regions layer filters to it (keeping the other
-  // applied filters) and switches to the incident markers.
+  // Clicking a shape on the Regions layer filters to it, keeping the other
+  // applied filters. A country (world view) opens that country's regions;
+  // a region shows its incident markers.
   const appliedRef = useRef(applied)
   useEffect(() => {
     appliedRef.current = applied
   }, [applied])
-  const showRegion = useCallback((regionId) => {
-    const next = { ...(appliedRef.current ?? EMPTY_FILTERS), region: String(regionId) }
+  const showShape = useCallback(({ level, id, countryId }) => {
+    const current = appliedRef.current ?? EMPTY_FILTERS
+    const next = level === 'country'
+      ? { ...current, country: String(id), region: '' }
+      : { ...current, country: String(countryId), region: String(id) }
     setDraft(next)
     setApplied(next)
-    setLayer('clusters')
+    if (level === 'region') setLayer('clusters')
   }, [])
 
   return (
@@ -236,16 +242,18 @@ function MapHome({ options, defaults, analyst, visible, onSelect, optionsFailed,
             incidents={incidents}
             regions={regions}
             layer={layer}
+            countries={options.countries}
+            selectedCountryId={applied?.country || null}
             selectedRegionId={applied?.region || null}
             onSelect={onSelect}
-            onRegionClick={showRegion}
+            onShapeClick={showShape}
             visible={visible}
           >
             {loading && !optionsFailed && <div className="map-status" role="status">Loading incidents…</div>}
             {!loading && !error && applied && incidents.length === 0 && (
               <div className="map-empty" role="status">
                 <strong>No incidents match these filters.</strong>
-                <span>Try a wider date range or another incident type.</span>
+                <span>Try a wider date range, another incident type or another country.</span>
                 <button type="button" className="btn-small" onClick={reset}>Reset filters</button>
               </div>
             )}

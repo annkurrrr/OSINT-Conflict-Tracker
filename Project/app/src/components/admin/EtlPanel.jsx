@@ -10,7 +10,7 @@ import { formatDateTime, formatDuration } from './adminFormat'
 import ErrorBanner from '../ErrorBanner'
 import { useToast } from '../../lib/toast'
 
-const UCDP_CMD = 'etl/.venv/bin/python etl/load_ucdp.py --ged ged261-csv.zip --boundaries UKR-ADM1.geojson'
+const UCDP_CMD = 'etl/.venv/bin/python etl/fetch_boundaries.py --out data/boundaries\netl/.venv/bin/python etl/load_ucdp.py --ged ged261-csv.zip --boundaries-dir data/boundaries'
 const EMBED_CMD = 'etl/.venv/bin/python etl/embed_reports.py --model-dir app/public/models/Xenova/all-MiniLM-L6-v2 --all'
 
 export default function EtlPanel({ hidden }) {
@@ -76,7 +76,7 @@ export default function EtlPanel({ hidden }) {
                 <strong>UCDP GED 26.1</strong>
                 <span className="status status-done">Loaded</span>
               </header>
-              <p className="muted small">Conflict events in Ukraine with coordinates, deaths and source headlines (CC BY 4.0).</p>
+              <p className="muted small">Conflict events worldwide (2022–2025) with coordinates, deaths, UCDP conflict and source headlines (CC BY 4.0). Region polygons: geoBoundaries.</p>
               {ucdp ? (
                 <p className="small">
                   Last run {formatDateTime(ucdp.finished_at ?? ucdp.started_at)}: {formatNumber(ucdp.rows_loaded)} loaded,{' '}
@@ -111,6 +111,8 @@ export default function EtlPanel({ hidden }) {
               ['Casualty rows', c.casualties],
               ['Locations', c.locations],
               ['Regions', c.regions],
+              ['Countries', c.countries],
+              ['Conflicts (UCDP)', c.conflicts],
               ['Weapons', c.weapons],
             ].map(([label, n, archived]) => (
               <div key={label} className="count-tile">

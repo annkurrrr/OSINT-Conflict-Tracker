@@ -10,14 +10,15 @@ import { getReportSources, semanticSearch } from '../lib/api'
 import { embedText, onModelProgress, preloadModel } from '../lib/embedder'
 import { typeColor, formatDate, formatNumber } from '../lib/format'
 import ErrorBanner from './ErrorBanner'
+import { CountrySelect } from './FilterPanel'
 
 const EXAMPLES = [
   'attack on power stations and energy infrastructure',
   'drone hits apartment building at night',
-  'civilians killed at a railway station',
-  'shelling of a hospital',
-  'prisoners of war executed',
-  'Ukrainian forces recapture a village',
+  'airstrike on a refugee camp',
+  'gunmen attack a village and kill farmers',
+  'car bomb explodes near a market',
+  'clashes between rival drug cartels',
 ]
 const TOP_K_OPTIONS = [10, 20, 50]
 
@@ -26,7 +27,7 @@ const articleSearchUrl = (r) =>
 
 export default function SemanticSearch({ options, visible, onSelect }) {
   const [query, setQuery] = useState('')
-  const [draft, setDraft] = useState({ source: '', from: '', to: '', type: '', topK: 20 })
+  const [draft, setDraft] = useState({ source: '', from: '', to: '', type: '', country: '', topK: 20 })
   const [sources, setSources] = useState(null) // { sources, embedded_articles, total_articles }
   const [model, setModel] = useState({ status: 'loading', loaded: 0, total: 0, error: null })
   const [result, setResult] = useState(null)
@@ -158,6 +159,13 @@ export default function SemanticSearch({ options, visible, onSelect }) {
               </select>
             </label>
 
+            <CountrySelect
+              countries={options.countries}
+              value={draft.country}
+              onChange={set('country')}
+              label="Incident country"
+            />
+
             <label className="field">
               <span>Number of results</span>
               <select value={draft.topK} onChange={set('topK')}>
@@ -247,7 +255,8 @@ export default function SemanticSearch({ options, visible, onSelect }) {
                         <li key={inc.incident_id}>
                           <span className="dot" style={{ background: typeColor(inc.event_type) }} />
                           <span className="sem-inc-text">
-                            {inc.event_type} · {inc.location_name}, {inc.region} · {formatDate(inc.event_date)}
+                            {inc.event_type} · {inc.location_name}, {inc.region}
+                            {inc.country ? `, ${inc.country}` : ''} · {formatDate(inc.event_date)}
                           </span>
                           <button type="button" className="btn-small" onClick={() => onSelect(inc.incident_id)}>
                             View incident

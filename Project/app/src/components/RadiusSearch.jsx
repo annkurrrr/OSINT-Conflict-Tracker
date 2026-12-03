@@ -8,28 +8,54 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { MapContainer, Circle, CircleMarker, useMap, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
 import BaseTiles from './BaseTiles'
-import { ClusterLayer, InvalidateOnShow, UKRAINE_CENTER, UKRAINE_ZOOM, MAX_ZOOM } from './MapView'
+import { ClusterLayer, InvalidateOnShow, WORLD_CENTER, WORLD_ZOOM, MIN_ZOOM, MAX_ZOOM } from './MapView'
 import { WeaponSelect } from './FilterPanel'
 import ExportDialog from './ExportDialog'
 import ErrorBanner from './ErrorBanner'
 import { radiusSearch } from '../lib/api'
 import { TIER_LABELS, typeColor, formatDate, formatNumber, formatCoord, todayISO, describeFilters } from '../lib/format'
 
-// City centres for quick picks (approximate coordinates of each city centre).
+// Quick picks: cities in or near the conflicts with the most events in the
+// data, grouped by country (approximate coordinates of each city centre).
 const CITIES = [
-  ['Kyiv', 50.4501, 30.5234],
-  ['Kharkiv', 49.9935, 36.2304],
-  ['Odesa', 46.4825, 30.7233],
-  ['Dnipro', 48.4647, 35.0462],
-  ['Zaporizhzhia', 47.8388, 35.1396],
-  ['Kherson', 46.6354, 32.6169],
-  ['Mykolaiv', 46.975, 31.9946],
-  ['Sumy', 50.9077, 34.7981],
-  ['Donetsk', 48.0159, 37.8028],
-  ['Bakhmut', 48.5947, 38.0003],
-  ['Pokrovsk', 48.282, 37.176],
-  ['Lviv', 49.8397, 24.0297],
+  ['Afghanistan', 'Kabul', 34.5553, 69.2075],
+  ['Brazil', 'Rio de Janeiro', -22.9068, -43.1729],
+  ['Burkina Faso', 'Ouagadougou', 12.3714, -1.5197],
+  ['Colombia', 'Popayán', 2.4448, -76.6147],
+  ['DR Congo', 'Goma', -1.6585, 29.2205],
+  ['Ecuador', 'Guayaquil', -2.1709, -79.9224],
+  ['Haiti', 'Port-au-Prince', 18.5944, -72.3074],
+  ['India', 'Imphal', 24.817, 93.9368],
+  ['Iraq', 'Baghdad', 33.3152, 44.3661],
+  ['Lebanon', 'Beirut', 33.8938, 35.5018],
+  ['Mali', 'Bamako', 12.6392, -8.0029],
+  ['Mexico', 'Culiacán', 24.8091, -107.394],
+  ['Mexico', 'Mexico City', 19.4326, -99.1332],
+  ['Myanmar', 'Mandalay', 21.9588, 96.0891],
+  ['Nigeria', 'Maiduguri', 11.8311, 13.151],
+  ['Pakistan', 'Peshawar', 34.0151, 71.5249],
+  ['Pakistan', 'Quetta', 30.1798, 66.975],
+  ['Palestine', 'Gaza City', 31.5017, 34.4668],
+  ['Palestine', 'Khan Younis', 31.3462, 34.3063],
+  ['Somalia', 'Mogadishu', 2.0469, 45.3182],
+  ['Sudan', 'Khartoum', 15.5007, 32.5599],
+  ['Sudan', 'El Fasher', 13.6279, 25.3494],
+  ['Syria', 'Aleppo', 36.2021, 37.1343],
+  ['Syria', 'Damascus', 33.5138, 36.2765],
+  ['Ukraine', 'Kyiv', 50.4501, 30.5234],
+  ['Ukraine', 'Kharkiv', 49.9935, 36.2304],
+  ['Ukraine', 'Odesa', 46.4825, 30.7233],
+  ['Ukraine', 'Zaporizhzhia', 47.8388, 35.1396],
+  ['Ukraine', 'Kherson', 46.6354, 32.6169],
+  ['Ukraine', 'Donetsk', 48.0159, 37.8028],
+  ['Ukraine', 'Pokrovsk', 48.282, 37.176],
+  ['Yemen', "Sana'a", 15.3694, 44.191],
 ]
+const cityKey = ([country, name]) => `${name}|${country}`
+const CITY_GROUPS = [...new Set(CITIES.map(([country]) => country))].map((country) => [
+  country,
+  CITIES.filter((c) => c[0] === country),
+])
 const MIN_KM = 1
 const MAX_KM = 100
 const LIST_LIMIT = 300 // rows drawn in the list; the map shows every returned incident
@@ -82,8 +108,8 @@ export default function RadiusSearch({ options, defaults, visible, onSelect }) {
   const canSearch = Boolean(center) && kmValid && !rangeInvalid && !loading
 
   const pickCity = (e) => {
-    const city = CITIES.find(([name]) => name === e.target.value)
-    if (city) setCenter({ lat: city[1], lon: city[2], label: city[0] })
+    const city = CITIES.find((c) => cityKey(c) === e.target.value)
+    if (city) setCenter({ lat: city[2], lon: city[3], label: `${city[1]}, ${city[0]}` })
   }
 
   const runSearch = (e) => {
@@ -146,8 +172,12 @@ export default function RadiusSearch({ options, defaults, visible, onSelect }) {
               </p>
               <select value="" onChange={pickCity} aria-label="Pick a city as the centre">
                 <option value="">Pick a city…</option>
-                {CITIES.map(([name]) => (
-                  <option key={name} value={name}>{name}</option>
+                {CITY_GROUPS.map(([country, cities]) => (
+                  <optgroup key={country} label={country}>
+                    {cities.map((c) => (
+                      <option key={cityKey(c)} value={cityKey(c)}>{c[1]}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </div>
@@ -209,7 +239,7 @@ export default function RadiusSearch({ options, defaults, visible, onSelect }) {
         </aside>
 
         <div className="map-wrap">
-          <MapContainer center={UKRAINE_CENTER} zoom={UKRAINE_ZOOM} minZoom={3} maxZoom={MAX_ZOOM} className="map pick-cursor">
+          <MapContainer center={WORLD_CENTER} zoom={WORLD_ZOOM} minZoom={MIN_ZOOM} maxZoom={MAX_ZOOM} className="map pick-cursor" worldCopyJump>
             <BaseTiles maxZoom={MAX_ZOOM} />
             <PickCentre onPick={setCenter} />
             {searched && (
@@ -285,7 +315,7 @@ export default function RadiusSearch({ options, defaults, visible, onSelect }) {
                         <span className="dot" style={{ background: typeColor(r.event_type) }} />
                         {r.event_type}
                       </span>
-                      <span className="result-place">{r.location_name}, {r.region}</span>
+                      <span className="result-place">{r.location_name}, {r.region}{r.country ? `, ${r.country}` : ''}</span>
                     </span>
                     <span className="result-meta">
                       {formatDate(r.event_date)}

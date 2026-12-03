@@ -13,11 +13,11 @@ import ErrorBanner from '../ErrorBanner'
 import { useToast } from '../../lib/toast'
 
 const PAGE = 50
-const EMPTY = { table: 'incidents', olderThan: '2023-01-01', tier: '', status: 'active' }
+const EMPTY = { table: 'incidents', olderThan: '2023-01-01', tier: '', country: '', status: 'active' }
 const NOUN = { incidents: ['incident', 'incidents'], articles: ['article', 'articles'] }
 const noun = (table, n) => NOUN[table][n === 1 ? 0 : 1]
 
-export default function RecordsPanel({ hidden, onDataChanged }) {
+export default function RecordsPanel({ hidden, onDataChanged, countries = [] }) {
   const [draft, setDraft] = useState(EMPTY)
   const [query, setQuery] = useState(null) // the criteria of the shown results
   const [page, setPage] = useState(0)
@@ -54,7 +54,8 @@ export default function RecordsPanel({ hidden, onDataChanged }) {
 
   const find = (e) => {
     e.preventDefault()
-    const q = { ...draft, tier: draft.table === 'incidents' ? draft.tier : '' }
+    const incidents = draft.table === 'incidents'
+    const q = { ...draft, tier: incidents ? draft.tier : '', country: incidents ? draft.country : '' }
     setQuery(q)
     setPage(0)
     setSelected(new Set())
@@ -134,6 +135,16 @@ export default function RecordsPanel({ hidden, onDataChanged }) {
           </select>
         </label>
         <label className="field">
+          <span>Country</span>
+          <select value={draft.table === 'incidents' ? draft.country : ''} disabled={draft.table !== 'incidents'}
+            onChange={(e) => setDraft({ ...draft, country: e.target.value })}>
+            <option value="">Any</option>
+            {[...countries].sort((a, b) => a.name.localeCompare(b.name)).map((c) => (
+              <option key={c.country_id} value={String(c.country_id)}>{c.name}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
           <span>Status</span>
           <select value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
             <option value="active">Active (on the map)</option>
@@ -195,7 +206,7 @@ export default function RecordsPanel({ hidden, onDataChanged }) {
                     {query.table === 'incidents' ? (
                       <>
                         <td>{r.type}</td>
-                        <td>{r.location}<span className="muted">, {r.region}</span></td>
+                        <td>{r.location}<span className="muted">, {r.region}, {r.country}</span></td>
                         <td><span className={`tier-mini tier-${r.tier}`} title={TIER_LABELS[r.tier]}>{r.tier}</span></td>
                         <td className="num">{r.reports}</td>
                       </>

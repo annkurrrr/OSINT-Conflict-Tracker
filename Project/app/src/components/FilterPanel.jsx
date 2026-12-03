@@ -1,4 +1,4 @@
-// W1 filter panel: date range, incident type and region (Viewer filters, FR3/FR4),
+// W1 filter panel: date range, incident type, country and region (Viewer filters, FR3/FR4),
 // the weapon filter and the GeoJSON export button in Analyst mode (FR4, FR12), plus the map layer switch. Filter edits stay in a draft until
 // "Apply filters" is pressed; the layer switch takes effect at once.
 export default function FilterPanel({
@@ -63,19 +63,19 @@ export default function FilterPanel({
           </select>
         </label>
 
+        <CountrySelect
+          countries={options.countries}
+          value={draft.country}
+          onChange={(e) => onDraftChange({ ...draft, country: e.target.value, region: '' })}
+        />
+
         <label className="field">
-          <span>Region (oblast)</span>
-          <select value={draft.region} onChange={set('region')}>
-            <option value="">All regions</option>
-            {regionGroups(options.regions).map(([country, regions]) =>
-              country === 'Ukraine' ? (
-                regions.map((r) => <option key={r.region_id} value={String(r.region_id)}>{r.name}</option>)
-              ) : (
-                <optgroup key={country} label={country}>
-                  {regions.map((r) => <option key={r.region_id} value={String(r.region_id)}>{r.name}</option>)}
-                </optgroup>
-              ),
-            )}
+          <span>Region</span>
+          <select value={draft.region} onChange={set('region')} disabled={!draft.country}>
+            <option value="">{draft.country ? 'All regions' : 'Choose a country first'}</option>
+            {regionsOf(options.regions, draft.country).map((r) => (
+              <option key={r.region_id} value={String(r.region_id)}>{r.name}</option>
+            ))}
           </select>
         </label>
 
@@ -120,15 +120,43 @@ export default function FilterPanel({
   )
 }
 
-/** Regions grouped by country, Ukraine first: [[country, [region, ...]], ...]. */
-function regionGroups(regions) {
+/** The regions of one country (with incidents), by name. */
+function regionsOf(regions, countryId) {
+  if (!countryId) return []
+  return regions.filter((r) => String(r.country_id) === String(countryId))
+}
+
+/** Countries grouped by continent (geoBoundaries / UN regions), by name: [[continent, [country, ...]], ...]. */
+export function continentGroups(countries = []) {
   const groups = new Map()
-  for (const r of regions) {
-    const c = r.country ?? 'Ukraine'
-    if (!groups.has(c)) groups.set(c, [])
-    groups.get(c).push(r)
+  for (const c of countries) {
+    const k = c.continent || 'Other'
+    if (!groups.has(k)) groups.set(k, [])
+    groups.get(k).push(c)
   }
-  return [...groups].sort(([a], [b]) => (a === 'Ukraine' ? -1 : b === 'Ukraine' ? 1 : a.localeCompare(b)))
+  for (const list of groups.values()) list.sort((a, b) => a.name.localeCompare(b.name))
+  return [...groups].sort(([a], [b]) => a.localeCompare(b))
+}
+
+/** Country filter: every country with visible incidents, grouped by continent, with its incident count. */
+export function CountrySelect({ countries = [], value, onChange, label = 'Country' }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <select value={value ?? ''} onChange={onChange}>
+        <option value="">All countries ({countries.length})</option>
+        {continentGroups(countries).map(([continent, list]) => (
+          <optgroup key={continent} label={continent}>
+            {list.map((c) => (
+              <option key={c.country_id} value={String(c.country_id)}>
+                {c.name} ({c.incidents.toLocaleString('en-GB')})
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </label>
+  )
 }
 
 /** Analyst weapon filter (FR4). Lists only weapons linked to at least one incident. */

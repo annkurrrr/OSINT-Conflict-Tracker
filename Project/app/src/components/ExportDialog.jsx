@@ -2,15 +2,15 @@
 // Shows the active filters and the feature count, lets the analyst choose
 // which properties go into each feature, previews the output, and downloads
 // one .geojson file (RFC 7946: Point features in WGS 84 / SRID 4326). The
-// features are built in PostGIS by export_geojson (006_map_export.sql).
+// features are built in PostGIS by export_geojson (006_map_export.sql, 011_world.sql).
 import { useEffect, useRef, useState } from 'react'
 import { exportPreview, exportFeatures } from '../lib/api'
 import { formatNumber } from '../lib/format'
 import { useToast } from '../lib/toast'
 
 const PROPERTY_GROUPS = [
-  ['fields', 'Incident fields', 'Date, type, tier, source, description, place, region, country, location precision'],
-  ['casualties', 'Casualty totals', 'Killed, civilians, military; injured is null when not reported'],
+  ['fields', 'Incident fields', 'Date, type, tier, source, description, UCDP conflict, place, region, country (name and ISO code), location precision'],
+  ['casualties', 'Casualty totals', 'Killed, civilians, combatants (military_count); injured is null when not reported'],
   ['weapons', 'Weapons list', 'Weapon names linked to the incident'],
   ['reports', 'Linked reports', 'Source, date and headline of each report (UCDP gives no article URLs)'],
 ]

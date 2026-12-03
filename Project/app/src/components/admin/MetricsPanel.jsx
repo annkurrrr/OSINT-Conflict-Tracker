@@ -12,7 +12,8 @@ const RADIUS_TARGET_MS = 100 // project objective: radius query under 100 ms
 
 // What each API function does, for the slowest-queries table.
 const FN_LABELS = {
-  get_incidents: 'Map incidents (W1)',
+  get_map_incidents: 'Map incidents (W1)',
+  get_incidents: 'Incident list (API)',
   get_region_stats: 'Region choropleth (W1)',
   get_filter_options: 'Filter values (W1)',
   get_incident_detail: 'Incident detail (W4)',

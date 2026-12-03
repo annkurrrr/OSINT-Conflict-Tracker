@@ -1,22 +1,33 @@
-// Thin wrappers around the Postgres functions in supabase/migrations (003-006).
+// Thin wrappers around the Postgres functions in supabase/migrations (003-012).
 import { supabase } from './supabase'
 
+// 57014 = the statement ran past its time limit (3 s for public queries).
+// That happens mostly on the first query after the database was idle, when its
+// data must be read back from disk; the failed attempt has loaded it, so a
+// second try is fast. A timed-out statement is rolled back completely, so
+// trying again is safe for every function, including the admin ones.
+const TIMEOUT = '57014'
+
 export async function call(fn, args, signal) {
-  let query = supabase.rpc(fn, args)
-  if (signal) query = query.abortSignal(signal)
-  const { data, error } = await query
-  if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
-  if (error) {
+  for (let attempt = 1; ; attempt++) {
+    let query = supabase.rpc(fn, args)
+    if (signal) query = query.abortSignal(signal)
+    const { data, error } = await query
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+    if (!error) return data
+    if (error.code === TIMEOUT && attempt < 2) continue
     // PGRST202 = function not found: the SQL files have not been run yet.
     const hint = error.code === 'PGRST202'
-      ? ' Run the files in supabase/migrations (001 to 010, in order) in the Supabase SQL Editor.'
+      ? ' Run the files in supabase/migrations (001 to 012, in order) in the Supabase SQL Editor.'
       : ''
     throw new Error(`${error.message}${hint}`)
   }
-  return data
 }
 
-/** { event_types, regions: [{region_id, name}], min_date, max_date } */
+/**
+ * { event_types, countries: [{country_id, name, iso_a3, continent, incidents, bbox}],
+ *   regions: [{region_id, name, country_id, incidents}], weapons, min_date, max_date }
+ */
 export function getFilterOptions() {
   return call('get_filter_options')
 }
@@ -30,18 +41,33 @@ const filterArgs = ({ from, to, type, weapon }) => ({
   p_weapon_id: toId(weapon), // Analyst filter (FR4); '' or undefined = all weapons
 })
 
-/** Incidents for the map. Empty filter values mean "no filter". */
+/**
+ * Incidents for the map. Empty filter values mean "no filter".
+ * get_map_incidents (012_world_perf.sql) sends each incident as a small array
+ * and each location once; this turns them back into objects:
+ * [{ incident_id, event_date, event_type, verification_tier, location_name, lat, lon }]
+ */
 export async function getIncidents(filters) {
-  const rows = await call('get_incidents', {
+  const data = await call('get_map_incidents', {
     ...filterArgs(filters),
     p_region_id: toId(filters.region),
+    p_country_id: toId(filters.country),
   })
-  return rows ?? []
+  const places = new Map((data?.locations ?? []).map(([id, name, lat, lon]) => [id, { name, lat, lon }]))
+  return (data?.incidents ?? []).map(([incident_id, event_date, event_type, verification_tier, locationId]) => {
+    const place = places.get(locationId)
+    return { incident_id, event_date, event_type, verification_tier, location_name: place.name, lat: place.lat, lon: place.lon }
+  })
 }
 
-/** GeoJSON FeatureCollection of oblasts with incident and death counts. */
+/**
+ * Choropleth shapes with incident and death counts: one feature per country
+ * (level 'country') when no country is chosen, else one per region of that
+ * country (level 'region').
+ */
 export async function getRegionStats(filters) {
-  return (await call('get_region_stats', filterArgs(filters))) ?? { type: 'FeatureCollection', features: [] }
+  return (await call('get_region_stats', { ...filterArgs(filters), p_country_id: toId(filters.country) }))
+    ?? { type: 'FeatureCollection', level: 'country', features: [] }
 }
 
 /**
@@ -68,7 +94,7 @@ export function getReportSources() {
  * to `vector` (384 numbers from embedText). Returns { results: [...] }, most
  * similar first, each with similarity = 1 - cosine distance.
  */
-export async function semanticSearch(vector, { topK = 20, source, from, to, type } = {}) {
+export async function semanticSearch(vector, { topK = 20, source, from, to, type, country } = {}) {
   return call('semantic_search', {
     // pgvector's text form "[x,y,...]" is accepted for a vector argument.
     p_query: `[${vector.join(',')}]`,
@@ -77,32 +103,36 @@ export async function semanticSearch(vector, { topK = 20, source, from, to, type
     p_date_from: from || null,
     p_date_to: to || null,
     p_event_type: type || null,
+    p_country_id: toId(country),
   })
 }
 
 /**
- * Time slider bars (FR3): incidents per month for the type / region / weapon
- * filters (the dates are what the slider picks). [{ month: 'YYYY-MM', incidents }]
+ * Time slider bars (FR3): incidents per month for the type / country /
+ * region / weapon filters (the dates are what the slider picks).
+ * [{ month: 'YYYY-MM', incidents }]
  */
-export async function getMonthlyCounts({ type, region, weapon }) {
+export async function getMonthlyCounts({ type, country, region, weapon }) {
   const rows = await call('get_monthly_counts', {
     p_event_type: type || null,
     p_region_id: toId(region),
     p_weapon_id: toId(weapon),
+    p_country_id: toId(country),
   })
   return rows ?? []
 }
 
 /**
  * Arguments for export_geojson. `scope` is either the map filters
- * ({ from, to, type, region, weapon }) or a radius search
+ * ({ from, to, type, country, region, weapon }) or a radius search
  * ({ center: {lat, lon}, km, from, to, type, weapon }).
  * `include` is the W5 property choice: { fields, casualties, weapons, reports }.
  */
 function exportArgs(scope, include) {
   return {
     ...filterArgs(scope),
-    p_region_id: toId(scope.region),
+    p_region_id: scope.center ? null : toId(scope.region),
+    p_country_id: scope.center ? null : toId(scope.country),
     p_lat: scope.center ? scope.center.lat : null,
     p_lon: scope.center ? scope.center.lon : null,
     p_km: scope.center ? scope.km : null,
